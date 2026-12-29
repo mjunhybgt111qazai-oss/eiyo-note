@@ -1,5 +1,5 @@
 import { FOOD_ROWS } from '../data/foods.js';
-import { STANDARD_RECIPES } from '../data/recipes.js';
+import { ROLES, STANDARD_RECIPES } from '../data/recipes.js';
 import { FOOD_KEYS } from './nutrients.js';
 import { foodNutrition, fromValues, recipePerServing } from './nutrition.js';
 
@@ -13,11 +13,12 @@ export const ALLERGENS = { e: '卵', m: '乳', w: '小麦', s: 'そば', p: '落
 export const FOODS = FOOD_ROWS.map(([id, name, alias, official, serving, units, flags, vals]) => ({
   id, name, alias, official, serving, units, group: id.slice(0, 2),
   recommendable: flags.includes('R'),
+  snack: flags.includes('S'), // 献立の自動作成で間食に使うお菓子
   allergens: [...flags].filter((f) => ALLERGENS[f]),
   per100: fromValues((k) => vals[FOOD_KEYS.indexOf(k)]),
 }));
 export const FOOD_BY_ID = new Map(FOODS.map((f) => [f.id, f]));
-export { STANDARD_RECIPES };
+export { ROLES, STANDARD_RECIPES };
 
 export const isExcluded = (food, excl) => excl.foods.includes(food.id) || food.allergens.some((a) => excl.allergens.includes(a));
 export const recipeExcluded = (recipe, excl) => recipe.items.some(([id]) => isExcluded(FOOD_BY_ID.get(id), excl));
