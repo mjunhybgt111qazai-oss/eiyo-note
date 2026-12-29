@@ -1,0 +1,38 @@
+// tools/build-sw.mjs が生成。直接編集しない。
+const CACHE = 'eiyo-note-ec5777564942';
+const FILES = [
+  "./",
+  "data/dri.js",
+  "data/foods.js",
+  "data/recipes.js",
+  "icons/icon-180.png",
+  "icons/icon-192.png",
+  "icons/icon-512.png",
+  "index.html",
+  "manifest.webmanifest",
+  "src/app.js",
+  "src/catalog.js",
+  "src/html.js",
+  "src/nutrients.js",
+  "src/nutrition.js",
+  "src/recommend.js",
+  "src/records.js",
+  "src/requirements.js",
+  "src/search.js",
+  "src/status.js",
+  "src/store.js",
+  "styles.css"
+];
+self.addEventListener('install', (e) => {
+  // HTTPキャッシュの古いファイルが混ざらないよう、必ず取り直す
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys()
+    .then((ks) => Promise.all(ks.filter((k) => k.startsWith('eiyo-note-') && k !== CACHE).map((k) => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  e.respondWith(caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })).then((hit) => hit ?? fetch(e.request)));
+});

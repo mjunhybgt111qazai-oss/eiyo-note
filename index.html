@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#f3f5ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161b17" media="(prefers-color-scheme: dark)">
+<meta name="description" content="食べたものを選ぶと、足りない栄養素と今日食べるとよいものがわかります">
+<title>栄養ノート</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main id="view" tabindex="-1"><p class="empty">読み込んでいます…</p></main>
+<nav id="tabs" aria-label="メニュー" hidden>
+  <a href="#/today">今日</a><a href="#/recipes">献立</a><a href="#/settings">設定</a>
+</nav>
+<dialog id="sheet"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>このアプリを使うにはJavaScriptを有効にしてください。</noscript>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
