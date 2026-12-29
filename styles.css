@@ -135,5 +135,11 @@ form { display: block; }
 #toast { position: fixed; left: 50%; bottom: calc(68px + env(safe-area-inset-bottom)); translate: -50% 20px; width: max-content; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 10px 16px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 9; }
 #toast.show { opacity: 1; translate: -50% 0; pointer-events: auto; } #toast button { font-weight: 700; text-decoration: underline; white-space: nowrap; min-height: 32px; }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+h2 small { font-weight: 400; font-size: 13px; color: var(--sub); margin-left: 8px; }
+.planlink { display: flex; flex-direction: column; justify-content: center; min-height: 60px; padding: 8px 14px; margin: 4px 0 20px; background: var(--accent-soft); border-radius: 10px; text-decoration: none; }
+.planlink span { font-size: 13px; color: var(--ink); }
+.planmeal { margin: 22px 0 0; } .planmeal .head { margin-bottom: 0; } .planmeal .link { text-align: left; padding: 0; }
+.planstat { margin-top: 32px; } .plan-note { margin-top: 24px; }
+.go { flex: none; font-size: 13px; color: var(--accent); font-weight: 600; } .done { font-size: 14px; font-weight: 600; color: var(--ok); min-height: 44px; display: flex; align-items: center; }
 /* iOSの標準の選択欄は高さの指定が効かないため、見た目をそろえる */
 select { appearance: none; -webkit-appearance: none; padding-right: 30px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23808a82' stroke-width='2'%3E%3Cpath d='m1 1 5 5 5-5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
