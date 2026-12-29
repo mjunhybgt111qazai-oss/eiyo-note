@@ -6,7 +6,7 @@ import { toGrams } from './nutrition.js';
 const DB = 'eiyo-note';
 const LISTS = ['records', 'recipes', 'products'];
 export const MEALS = [['breakfast', '朝'], ['lunch', '昼'], ['dinner', '夕'], ['snack', '間食']];
-export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [] });
+export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null });
 export const state = { profile: null, settings: defaultSettings(), records: [], recipes: [], products: [], plan: null };
 
 let db;
@@ -95,7 +95,9 @@ export function parseImport(text) {
       if (!food || !isNum(it[1])) bad('献立の材料が正しくありません');
       try { toGrams(food, it[1], it[2]); } catch { bad('献立の材料の単位が正しくありません'); }
     }
-    return { id: r.id, name: r.name, servings: r.servings, items: r.items.map((x) => x.slice(0, 3)) };
+    if (r.minutes !== undefined && !(isNum(r.minutes) && r.minutes > 0 && r.minutes <= 1440)) bad('献立の所要時間が正しくありません');
+    if (r.steps !== undefined && !(Array.isArray(r.steps) && r.steps.length <= 30 && r.steps.every((x) => isStr(x, 4000)))) bad('献立の作り方が正しくありません');
+    return { id: r.id, name: r.name, servings: r.servings, items: r.items.map((x) => x.slice(0, 3)), ...pick(r, ['minutes', 'steps']) };
   });
   const products = d.products.map((p) => {
     if (!isStr(p?.id) || !isStr(p.name) || !p.values || !KEYS.every((k) => p.values[k] == null || isNum(p.values[k]))) bad('市販品に正しくない項目があります');
@@ -123,6 +125,7 @@ export function parseImport(text) {
   }
   settings.exclude.foods = (s.exclude?.foods ?? []).filter((id) => FOOD_BY_ID.has(id));
   settings.exclude.allergens = (s.exclude?.allergens ?? []).filter((a) => ALLERGENS[a]);
+  settings.planMax = [10, 15, 20, 30, 45].includes(s.planMax) ? s.planMax : null;
   settings.favorites = (s.favorites ?? []).filter((x) => isStr(x));
   return { profile, settings, records, recipes, products };
 }

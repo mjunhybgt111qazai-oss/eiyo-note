@@ -6,6 +6,9 @@ import { ageOn, bandIndex, canChooseHigh, canMenstruate, requirements } from './
 import { judge, goalOf } from './status.js';
 import { recommend } from './recommend.js';
 import { PLAN_MEALS, makePlan, planMisses, planTotal } from './plan.js';
+import { buddy } from './mascot.js';
+import { radar, radarLegend, shortName } from './radar.js';
+import { okCount, richFoods, totalsByDate, weeklyShortages } from './review.js';
 import { buildIndex, search } from './search.js';
 import { MEALS, exportData, open, parseImport, put, remove, replaceAll, saveKv, state } from './store.js';
 import { amountText, compute, editRecord, history, makeRecord, newId, refKey, resolve } from './records.js';
@@ -90,6 +93,58 @@ function statusRow(n, req, nv) {
     ${j.missing && partial}</li>`;
 }
 
+// ---- レーダーチャート ----
+let charts = new Map(); // 図の番号 → 元の値（項目を押したときの表示に使う）
+let chartNo = 0;
+const keepChart = (x) => { charts.set(String(++chartNo), x); return chartNo; };
+/** 1日の栄養。図・一言・数値の一覧をまとめて出す。 */
+function statusBlock(nv, req, { empty = false } = {}) {
+  const js = NUTRIENTS.map((n) => ({ key: n.key, ...judge(n.key, req[n.key], nv) }));
+  const group = (level, title) => { const list = js.filter((j) => j.level === level); return list.length > 0 && html`<p class="sumrow ${level}"><b class="badge">${title}</b><span>${list.map((j) => shortName(j.key)).join('・')}</span></p>`; };
+  return html`<div class="radarbox" data-chart="${keepChart({ nv, req })}">${radar(nv, req, { empty })}${radarLegend()}
+    <ul class="stats readout" aria-live="polite"></ul>
+    ${!empty && html`<div class="summary">${group('low', '不足')}${group('near', 'あと少し')}${group('over', '取りすぎ')}${js.every((j) => j.level === 'ok') && html`<p class="sumrow ok"><b class="badge">達成</b><span>13項目すべてが目安に入っています</span></p>`}</div>`}
+    <details class="figures"><summary>数値で見る</summary><ul class="stats ${empty && 'is-empty'}">${NUTRIENTS.map((n) => statusRow(n, req[n.key], nv))}</ul></details></div>`;
+}
+/** 1品の栄養。1食分の目安（1日の3分の1）と比べる。 */
+function dishBlock(nv, open = false) {
+  const req = reqFor(today());
+  return html`<div class="radarbox" data-chart="${keepChart({ nv, req, dish: true })}">${radar(nv, req, { dish: true })}${radarLegend(true)}
+    <details class="figures" ${open && 'open'}><summary>数値で見る</summary>${nutrientTable(nv)}</details></div>`;
+}
+/** 直近1週間（昨日まで）で不足しがちな栄養素。 */
+function weekCard(full = false) {
+  const base = today();
+  const dates = Array.from({ length: 7 }, (_, i) => shift(base, -1 - i));
+  const w = weeklyShortages(state.records, dates, reqFor);
+  const head = html`<h2>1週間で不足しがち</h2>`;
+  if (!w.days) return html`<section class="block"><div class="head">${head}</div><p class="calm">昨日までの1週間の記録がたまると、ここに不足しがちな栄養素が出ます。</p></section>`;
+  if (!w.items.length) return html`<section class="block"><div class="head">${head}</div><p class="calm">昨日までの1週間（記録${w.days}日分）で、続けて足りない栄養素はありませんでした。</p></section>`;
+  const list = full ? w.items : w.items.slice(0, 3);
+  const foods = candidates([], state.settings.exclude);
+  const req = reqFor(base);
+  return html`<section class="block"><div class="head">${head}${!full && w.items.length > 3 && html`<a href="#/review">すべて見る</a>`}</div>
+    <p class="lead">昨日までの7日間のうち、記録がある${w.days}日分を見ています。</p>
+    <ul class="weeklist">${list.map((x) => {
+      const rich = richFoods(x.key, foods, req);
+      return html`<li><div class="wk-top"><b>${NUTRIENT[x.key].label}</b><span>${w.days}日中 <b>${x.short}日</b> 不足${x.missing && 'かも'}</span></div>
+        <div class="wk-bar" role="img" aria-label="平均で目安の${Math.round(x.ratio * 100)}%"><i style="width:${Math.min(100, x.ratio * 100).toFixed(0)}%"></i></div>
+        <p>平均で目安の${Math.round(x.ratio * 100)}%${rich.length > 0 && html`。とりやすい食材は${rich.map((f) => f.family).join('、')}`}</p></li>`;
+    })}</ul>${full && html`<p class="fine">半分以上の日で目安に届かなかったものを出しています。記録し忘れた食事があると、実際より少なく出ます。</p>`}</section>`;
+}
+/** 今日の画面でのひとこと。 */
+function dayTalk(nv, req, { empty, isToday }) {
+  if (empty) return isToday ? buddy('hungry', '今日はまだ記録がないよ。食べたものを教えてね。') : buddy('note', 'この日は記録がないよ。思い出したらあとからでも追加できるよ。');
+  const js = NUTRIENTS.map((n) => ({ key: n.key, ...judge(n.key, req[n.key], nv) }));
+  const over = js.filter((j) => j.level === 'over');
+  const short = js.filter((j) => (j.level === 'low' || j.level === 'near') && j.key !== 'energy').sort((a, b) => a.ratio - b.ratio);
+  if (over.length) return buddy('worry', `${over.slice(0, 2).map((j) => shortName(j.key)).join('と')}がちょっと多めかも。${isToday ? '次の食事で調整しよう。' : '数日の平均で整えれば大丈夫。'}`);
+  if (js.every((j) => j.level === 'ok')) return buddy('happy', '13項目ぜんぶ達成！とってもいいバランスだよ。');
+  if (!short.length) return buddy('hello', 'いい調子。カロリーがもう少しあるとちょうどいいよ。');
+  const names = short.slice(0, 2).map((j) => shortName(j.key)).join('と');
+  return buddy('hello', isToday ? `${short.length > 6 ? '記録できたね。このあとの食事で' : 'いい調子。あとは'}${names}がとれるといいね。` : `この日は${names}が少なめだったみたい。`);
+}
+
 function recommendCard(total, req) {
   const own = state.recipes;
   const r = recommend({ candidates: candidates(own, state.settings.exclude), total, req });
@@ -125,18 +180,19 @@ function viewToday() {
       <h1><label>${isToday && html`<small>今日</small>`}${dateLabel(ui.date)}<input type="date" id="date" value="${ui.date}" max="${today()}" aria-label="日付を選ぶ"></label></h1>
       <button type="button" data-act="day" data-n="1" aria-label="次の日" ${isToday && 'disabled'}>›</button>
     </header>
+    ${avg ? buddy('note', empty ? '記録がたまると、1週間の平均が見られるよ。' : `${week.days}日分の平均だよ。1日ずつより、こっちが大事。`) : dayTalk(nv, req, { empty, isToday })}
     <div class="addbar" role="group" aria-label="食事を追加">${MEALS.map(([k, l]) => html`<a href="#/add/${k}"><span aria-hidden="true">＋</span>${l}<span class="sr">を追加</span></a>`)}</div>
     ${isToday && html`<a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>`}
     <section class="block">
-      <div class="head"><h2>栄養のステータス</h2>
+      <div class="head"><h2>栄養バランス</h2>
         <div class="seg" role="group" aria-label="表示の切り替え">
           <button type="button" data-act="mode" data-mode="day" aria-pressed="${!avg}">${isToday ? '今日' : 'この日'}</button>
           <button type="button" data-act="mode" data-mode="avg" aria-pressed="${avg}">7日平均</button></div></div>
       ${avg && html`<p class="lead">${dateLabel(dates[6])}からの7日間のうち、記録がある${week.days}日分の平均です。</p>`}
-      ${empty ? html`<p class="calm">${avg ? 'この7日間の記録はまだありません。' : 'まだ記録がありません。上の「＋朝」などから、食べたものを追加してください。'}</p>` : ''}
-      <ul class="stats ${empty && 'is-empty'}">${NUTRIENTS.map((n) => statusRow(n, req[n.key], nv))}</ul>
+      ${statusBlock(nv, req, { empty })}
       ${!avg && html`<p class="fine">必要量は毎日の習慣に対する目安です。1日だけで判断せず、7日平均も見てください。</p>`}
     </section>
+    ${isToday && weekCard()}
     ${isToday && recommendCard(sum(recs.map((r) => r.nv)), req)}
     <section class="block"><h2>${isToday ? '今日' : 'この日'}の食事</h2>
       ${MEALS.map(([k, l]) => {
@@ -192,7 +248,7 @@ function viewAdd(meal) {
   rebuildIndex();
   view.innerHTML = html`
     <header class="topbar"><a href="#/today" class="back">‹ 戻る</a><h1>食事の追加</h1><span></span></header>
-    <p class="lead center">${dateLabel(ui.date)}</p>
+    ${buddy('eat', `${dateLabel(ui.date)}に食べたものを選んでね。`)}
     <div class="seg wide" role="group" aria-label="食事の区分">${MEALS.map(([k, l]) => html`<button type="button" data-act="meal" data-meal="${k}" aria-pressed="${k === ui.meal}">${l}</button>`)}</div>
     <input type="search" id="q" value="${ui.query}" placeholder="食材・献立の名前で探す" aria-label="食材・献立の名前で探す" autocomplete="off" enterkeyhint="search">
     <button type="button" class="link" data-act="new-product">見つからない市販品を手入力する</button>
@@ -233,7 +289,7 @@ function amountSheet(target, { amount, unit, meal, record }) {
   const form = $('form', sheet);
   const preview = () => {
     const a = parseNum(form.amount.value);
-    $('#preview').innerHTML = a > 0 ? nutrientTable(compute(target, a, form.unit.value)) : html``;
+    $('#preview').innerHTML = a > 0 ? dishBlock(compute(target, a, form.unit.value), $('#preview details')?.open) : html``;
   };
   let prevUnit = unit;
   form.unit.onchange = () => {
@@ -306,6 +362,40 @@ function productSheet(product) {
   });
 }
 
+// ---- ふりかえり ----
+const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); return iso(new Date(y, m - 1 + n, 1)).slice(0, 7); };
+function viewReview() {
+  const now = today();
+  ui.reviewDate ??= now;
+  ui.month ??= ui.reviewDate.slice(0, 7);
+  const totals = totalsByDate(state.records);
+  const [y, m] = ui.month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1).getDay();
+  const count = new Date(y, m, 0).getDate();
+  const cells = [...Array(first).fill(null), ...Array.from({ length: count }, (_, i) => `${ui.month}-${String(i + 1).padStart(2, '0')}`)];
+  const d = ui.reviewDate;
+  const recs = recordsOn(d);
+  const nv = totals.get(d);
+  const req = reqFor(d);
+  const ok = nv ? okCount(nv, req) : 0;
+  const inMonth = [...totals.keys()].filter((x) => x.startsWith(ui.month)).length;
+  view.innerHTML = html`<header class="topbar"><span></span><h1>ふりかえり</h1><span></span></header>
+    ${buddy(!totals.size ? 'note' : ok >= 10 ? 'happy' : 'note', !totals.size ? '食べたものを記録すると、ここで毎日をふりかえれるよ。' : nv ? `${dateLabel(d)}は13項目のうち${ok}項目が目安に入っていたよ。` : `${y}年${m}月は${inMonth}日分の記録があるよ。日付を押してみてね。`)}
+    <section class="block"><div class="calhead"><button type="button" data-act="review-month" data-n="-1" aria-label="前の月">‹</button><h2>${y}年${m}月</h2><button type="button" data-act="review-month" data-n="1" aria-label="次の月" ${ui.month >= now.slice(0, 7) && 'disabled'}>›</button></div>
+      <div class="cal">${[...'日月火水木金土'].map((w) => html`<span class="dow">${w}</span>`)}${cells.map((c) => {
+        if (!c) return html`<span></span>`;
+        const t = totals.get(c);
+        const n = t ? okCount(t, reqFor(c)) : null;
+        return html`<button type="button" data-act="review-day" data-date="${c}" class="${t && `has lv${n >= 10 ? 3 : n >= 6 ? 2 : 1}`} ${c === now && 'is-today'}" aria-pressed="${c === d}" aria-label="${dateLabel(c)}${t ? `、13項目中${n}項目が目安の中` : '、記録なし'}" ${c > now && 'disabled'}><b>${+c.slice(8)}</b><small>${n ?? ''}</small></button>`;
+      })}</div><p class="fine">日付の下の数字は、目安に入った項目の数です（13項目中）。</p></section>
+    <section class="block"><div class="head"><h2>${dateLabel(d)}</h2><button type="button" class="mini" data-act="review-open">${recs.length ? '記録を直す' : '記録を追加'}</button></div>
+      ${nv ? html`${statusBlock(nv, req)}
+        <h3 class="ate">食べたもの</h3>${MEALS.map(([k, l]) => { const list = recs.filter((r) => r.meal === k); return list.length > 0 && html`<div class="atemeal"><b>${l}</b><ul>${list.map((r) => html`<li><span>${r.name}</span><small>${amountText(r.amount, r.unit)}・${energyText(r.nv)}</small></li>`)}</ul></div>`; })}`
+        : html`<p class="calm">この日の記録はありません。</p>`}</section>
+    ${weekCard(true)}
+    <p class="fine">過去の日の判定も、いまのプロフィールと必要量で計算しています。</p>`;
+}
+
 // ---- おまかせ献立 ----
 const excluded = () => state.settings.exclude;
 /** 保存してある献立のうち、いまも使える品だけを返す。 */
@@ -317,8 +407,8 @@ async function newPlan(meal) {
   const fixed = !old ? [] : meal ? PLAN_MEALS.filter((m) => m !== meal) : done.length < PLAN_MEALS.length ? done : [];
   const keep = Object.fromEntries(fixed.map((m) => [m, old[m]]));
   const avoid = old ? PLAN_MEALS.filter((m) => !fixed.includes(m)).flatMap((m) => old[m]).map((x) => x.id) : [];
-  const made = makePlan({ req: reqFor(today()), excl: excluded(), keep, avoid });
-  if (!made) { toast('除外している食材が多く、献立を作れませんでした。設定で除外を減らしてください'); return; }
+  const made = makePlan({ req: reqFor(today()), excl: excluded(), maxMinutes: state.settings.planMax, keep, avoid });
+  if (!made) { toast('条件に合う献立を作れませんでした。所要時間の上限をのばすか、設定で除外する食材を減らしてください'); return; }
   const added = Object.fromEntries(fixed.filter((m) => done.includes(m)).map((m) => [m, state.plan.added[m]]));
   await saveKv('plan', { date: today(), meals: made.meals, added });
 }
@@ -342,13 +432,15 @@ async function recordPlan(meals) {
   const ids = Object.values(added).flat();
   toast(`今日の記録に${ids.length}品を追加しました`, { label: '取り消す', run: guard(async () => { for (const id of ids) await remove('records', id); render(true); }) });
 }
+const LIMITS = [null, 10, 15, 20, 30, 45];
+const limitPicker = () => html`<fieldset class="limit"><legend>1品の所要時間の上限</legend><div class="chips" role="group" aria-label="1品の所要時間の上限">${LIMITS.map((m) => html`<button type="button" data-act="plan-limit" data-min="${m ?? ''}" aria-pressed="${(state.settings.planMax ?? null) === m}">${m ? `${m}分` : 'なし'}</button>`)}</div></fieldset>`;
 function viewPlan() {
   ui.from = '#/plan';
   const top = html`<header class="topbar"><a href="#/recipes" class="back">‹ 献立</a><h1>おまかせ献立</h1><span></span></header>`;
   const meals = planMeals();
   if (!meals) {
-    view.innerHTML = html`${top}<p class="lead">あなたの1日の必要量に合わせて、朝・昼・夕と間食の献立をランダムに組み合わせます。設定で除外した食材は使いません。</p>
-      <button type="button" class="primary" data-act="plan-new">1日の献立を作る</button><p class="note plan-note">${NOTE}</p>`;
+    view.innerHTML = html`${top}${buddy('cook', 'バランスのいい1日分を考えるよ。作る時間も決められるよ。')}<p class="lead">あなたの1日の必要量に合わせて、朝・昼・夕と間食の献立をランダムに組み合わせます。設定で除外した食材は使いません。</p>
+      ${limitPicker()}<button type="button" class="primary" data-act="plan-new">1日の献立を作る</button><p class="note plan-note">${NOTE}</p>`;
     return;
   }
   const req = reqFor(today());
@@ -358,20 +450,24 @@ function viewPlan() {
   const left = PLAN_MEALS.filter((m) => meals[m].length && !isAdded(m));
   view.innerHTML = html`${top}
     ${old && html`<p class="note">${dateLabel(state.plan.date)}に作った献立です。</p>`}
-    <p class="lead">${misses.length ? html`13項目のうち${13 - misses.length}項目が1日の目安に入っています。外れているのは${misses.map((x) => `${NUTRIENT[x.key].label}（${x.label}）`).join('、')}です。` : '13項目すべてが1日の目安に入る組み合わせです。'}</p>
+    ${buddy(misses.length ? 'think' : 'cook', misses.length ? `13項目のうち${13 - misses.length}項目が目安に入ったよ。${misses.map((x) => `${NUTRIENT[x.key].label}（${x.label}）`).join('、')}は届かなかったみたい。` : '13項目すべてが1日の目安に入る組み合わせだよ。')}
+    ${limitPicker()}
     <button type="button" class="secondary" data-act="plan-new">${left.length === 0 || PLAN_MEALS.every((m) => !isAdded(m)) ? '別の献立にする' : '記録していない食事を作り直す'}</button>
-    ${PLAN_MEALS.map((m) => html`<section class="block planmeal"><div class="head"><h2>${m === 'snack' ? mealName(m) : `${mealName(m)}食`}${meals[m].length > 0 && html`<small>${fmt('energy', sum(meals[m].map((x) => compute(resolve(x.kind, x.id), x.amount, x.unit))).v.energy)} kcal</small>`}</h2>
+    ${PLAN_MEALS.map((m) => html`<section class="block planmeal"><div class="head"><h2>${m === 'snack' ? mealName(m) : `${mealName(m)}食`}${meals[m].length > 0 && html`<small>${fmt('energy', sum(meals[m].map((x) => compute(resolve(x.kind, x.id), x.amount, x.unit))).v.energy)} kcal${mealMinutes(meals[m])}</small>`}</h2>
         ${!isAdded(m) && html`<button type="button" class="mini" data-act="plan-meal" data-meal="${m}" aria-label="${mealName(m)}だけ変える">ここだけ変える</button>`}</div>
       ${meals[m].length ? html`<ul class="rows">${meals[m].map((x) => {
         const t = resolve(x.kind, x.id);
-        const inner = html`<span class="row-name">${t.name}</span><span class="row-sub">${planAmount(t, x)}・${energyText(compute(t, x.amount, x.unit))}</span>`;
-        return html`<li class="row">${x.kind === 'recipe' ? html`<a class="row-main" href="#/recipe/${x.id}">${inner}</a><span class="go" aria-hidden="true">材料 ›</span>` : html`<div class="row-main">${inner}</div>`}</li>`;
+        const inner = html`<span class="row-name">${t.name}</span><span class="row-sub">${x.kind === 'recipe' && html`<span class="time">${findRecipe(x.id).minutes}分</span>`}${planAmount(t, x)}・${energyText(compute(t, x.amount, x.unit))}</span>`;
+        return html`<li class="row">${x.kind === 'recipe' ? html`<a class="row-main" href="#/recipe/${x.id}">${inner}</a><span class="go" aria-hidden="true">作り方 ›</span>` : html`<div class="row-main">${inner}</div>`}</li>`;
       })}</ul>${isAdded(m) ? html`<p class="done">今日の記録に追加ずみ</p>` : html`<button type="button" class="link" data-act="plan-add" data-meal="${m}">${mealName(m)}を今日の記録に追加</button>`}` : html`<p class="calm">合う品が見つかりませんでした。</p>`}</section>`)}
     ${left.length > 0 && html`<button type="button" class="primary" data-act="plan-add">${left.length === PLAN_MEALS.length ? '1日分' : '残り'}をまとめて今日の記録に追加</button>`}
-    <section class="block planstat"><h2>この献立の1日の合計</h2><ul class="stats">${NUTRIENTS.map((n) => statusRow(n, req[n.key], nv))}</ul></section>
+    <section class="block planstat"><h2>この献立の1日の合計</h2>${statusBlock(nv, req)}</section>
+    <p class="fine">調理の時間は1品ずつ作ったときの合計です。同時に進めれば短くなります。ごはんとだしは用意してある前提です。</p>
     <p class="fine">すでに食べたものは計算に入れていません。重さは食べる部分の目安で、「生」は加熱する前の重さです。肉・魚・卵などは十分に火を通してください。</p>
     <p class="note">${NOTE}</p>`;
 }
+/** 1品ずつ順に作ったときの合計時間。 */
+const mealMinutes = (list) => { const n = list.reduce((a, x) => a + (x.kind === 'recipe' ? findRecipe(x.id).minutes : 0), 0); return n ? `・調理は計${n}分` : ''; };
 function planAmount(t, x) {
   if (x.unit !== 'g' || t.kind !== 'food') return amountText(x.amount, x.unit);
   return x.amount === t.food.serving ? servingText(t) : `${x.amount}g`;
@@ -382,7 +478,7 @@ function viewRecipes() {
   ui.from = '#/recipes';
   const card = (r) => {
     const nv = recipePerServing(r, FOOD_BY_ID);
-    return html`<li class="row"><a class="row-main" href="#/recipe/${r.id}"><span class="row-name">${r.name}</span><span class="row-sub">1人前 ${fmt('energy', nv.v.energy)} kcal・たんぱく質 ${fmt('protein', nv.v.protein)} g・食塩 ${fmt('salt', nv.v.salt)} g</span></a>
+    return html`<li class="row"><a class="row-main" href="#/recipe/${r.id}"><span class="row-name">${r.name}</span><span class="row-sub">${r.minutes && html`<span class="time">${r.minutes}分</span>`}${fmt('energy', nv.v.energy)} kcal・たんぱく質 ${fmt('protein', nv.v.protein)} g・食塩 ${fmt('salt', nv.v.salt)} g</span></a>
       <button type="button" class="mini" data-act="copy-recipe" data-id="${r.id}" aria-label="${r.name}を複製">複製</button></li>`;
   };
   const filter = (list) => (ui.rq?.trim() ? search(buildIndex(list), ui.rq, 300) : list);
@@ -395,6 +491,7 @@ function viewRecipes() {
         ${std.length ? html`<ul class="rows">${std.map(card)}</ul>` : html`<p class="calm">見つかりませんでした。</p>`}</section>`;
   };
   view.innerHTML = html`<header class="topbar"><span></span><h1>献立</h1><a href="#/recipe/new">新規登録</a></header>
+    ${buddy('cook', '何を作ろうか？作り方と時間ものせてあるよ。')}
     <a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>
     <input type="search" id="rq" value="${ui.rq ?? ''}" placeholder="献立の名前で探す" aria-label="献立の名前で探す" autocomplete="off"><div id="list">${body()}</div>`;
   $('#rq').oninput = (e) => { ui.rq = e.target.value; $('#list').innerHTML = body(); };
@@ -407,18 +504,21 @@ function viewRecipe(id) {
   if (id !== 'new' && !src) { location.replace('#/recipes'); return; }
   if (src?.std) return viewStandard(src);
   if (ui.draft?.key !== id) {
-    ui.draft = { key: id, id: src?.id ?? newId(), name: src?.name ?? '', servings: String(src?.servings ?? 2), items: (src?.items ?? []).map(([f, a, u]) => ({ f, a: String(a), u })) };
+    ui.draft = { key: id, id: src?.id ?? newId(), name: src?.name ?? '', servings: String(src?.servings ?? 2), minutes: String(src?.minutes ?? ''), steps: (src?.steps ?? []).join('\n'), items: (src?.items ?? []).map(([f, a, u]) => ({ f, a: String(a), u })) };
     ui.dirty = false;
   }
   const d = ui.draft;
   view.innerHTML = html`<header class="topbar"><a href="#/recipes" class="back">‹ 戻る</a><h1>${src ? '献立の編集' : '献立の登録'}</h1><span></span></header>
+    ${buddy('note', '材料を入れると、1人前の栄養を計算するよ。')}
     <form id="recipe" novalidate>
       <label class="field"><span>献立の名前</span><input name="name" maxlength="80" value="${d.name}"></label>
       <label class="field short"><span>人数（この材料で何人前か）</span><input name="servings" inputmode="decimal" value="${d.servings}"></label>
       <h2>材料</h2><ul class="ings" id="ings"></ul>
       <input type="search" id="iq" placeholder="材料を探して追加" aria-label="材料を探して追加" autocomplete="off"><ul class="rows suggest" id="isug"></ul>
       <p class="fine">生の重さで量ったら「生」、調理後なら「ゆで」「焼き」を選びます。揚げ物の油は、衣や材料が吸った量だけを入れてください。</p>
-      <h2>1人前の栄養素</h2><div id="calc" aria-live="polite"></div>
+      <h2>作り方</h2><label class="field short"><span>所要時間（分・なくてもよい）</span><input name="minutes" inputmode="numeric" value="${d.minutes}"></label>
+      <label class="field"><span>手順（1行に1つ・なくてもよい）</span><textarea name="steps" rows="5" maxlength="4000">${d.steps}</textarea></label>
+      <h2>1人前の栄養素</h2><div id="calc"></div>
       <p class="error" id="err" role="alert"></p><button class="primary">保存する</button>
       ${src && html`<button type="button" class="link" data-act="copy-recipe" data-id="${src.id}">複製する</button><button type="button" class="danger" data-act="del-recipe" data-id="${src.id}">この献立を削除</button>`}
     </form>`;
@@ -430,9 +530,12 @@ function viewRecipe(id) {
     if (!items.length) return { error: '材料を1つ以上追加してください。', at: $('#iq') };
     const i = items.findIndex(([, a]) => !(a > 0) || a > 100000);
     if (i >= 0) return { error: `「${FOOD_BY_ID.get(items[i][0]).name}」の量は0より大きい数字で入れてください。`, at: form.querySelectorAll('.ings input')[i] };
-    return { recipe: { id: d.id, name: d.name.trim(), servings, items } };
+    const minutes = d.minutes.trim() === '' ? null : parseNum(d.minutes);
+    if (minutes !== null && !(minutes > 0 && minutes <= 1440)) return { error: '所要時間は1〜1440分の数字で入れるか、空欄にしてください。', at: form.minutes };
+    const steps = d.steps.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 30);
+    return { recipe: { id: d.id, name: d.name.trim(), servings, items, ...(minutes && { minutes }), ...(steps.length && { steps }) } };
   };
-  const calc = () => { const b = build(); $('#calc').innerHTML = b.recipe ? nutrientTable(recipePerServing(b.recipe, FOOD_BY_ID)) : html`<p class="calm">${b.error}</p>`; };
+  const calc = () => { const b = build(); $('#calc').innerHTML = b.recipe ? dishBlock(recipePerServing(b.recipe, FOOD_BY_ID), $('#calc details')?.open) : html`<p class="calm">${b.error}</p>`; };
   const list = () => {
     $('#ings').innerHTML = d.items.map((x, i) => {
       const f = FOOD_BY_ID.get(x.f);
@@ -445,6 +548,8 @@ function viewRecipe(id) {
   list();
   const change = () => { ui.dirty = true; calc(); };
   form.elements.name.oninput = (e) => { d.name = e.target.value; ui.dirty = true; };
+  form.minutes.oninput = (e) => { d.minutes = e.target.value; ui.dirty = true; };
+  form.elements.steps.oninput = (e) => { d.steps = e.target.value; ui.dirty = true; };
   form.servings.oninput = (e) => { d.servings = e.target.value; change(); };
   $('#ings').oninput = (e) => { const x = d.items[e.target.closest('li').dataset.i]; if (e.target.matches('input')) x.a = e.target.value; else x.u = e.target.value; change(); };
   $('#ings').onclick = (e) => { if (!e.target.closest('.del')) return; d.items.splice(e.target.closest('li').dataset.i, 1); ui.dirty = true; list(); };
@@ -474,9 +579,11 @@ function viewRecipe(id) {
 }
 function viewStandard(r) {
   view.innerHTML = html`<header class="topbar"><a href="${ui.from ?? '#/recipes'}" class="back">‹ 戻る</a><h1>定番の献立</h1><span></span></header>
-    <section class="block"><h2>${r.name}</h2><p class="lead">材料（${r.servings}人分）</p>
+    ${buddy('cook', `${r.minutes}分くらいで作れるよ。`)}
+    <section class="block"><h2>${r.name}</h2><p class="lead"><span class="time">${r.minutes}分</span>材料は${r.servings}人分</p>
     <ul class="plain">${r.items.map(([id, a, u]) => html`<li><span>${FOOD_BY_ID.get(id).name}</span><span>${amountText(a, u)}</span></li>`)}</ul></section>
-    <section class="block"><h2>1人前の栄養素</h2>${nutrientTable(recipePerServing(r, FOOD_BY_ID))}</section>
+    <section class="block"><h2>作り方</h2><ol class="steps">${r.steps.map((x) => html`<li>${x}</li>`)}</ol><p class="fine">時間は目安です。ごはんとだしは用意してある前提で、肉・魚・卵は中まで火が通ったことを確かめてください。</p></section>
+    <section class="block"><h2>1人前の栄養素</h2>${dishBlock(recipePerServing(r, FOOD_BY_ID))}</section>
     <button type="button" class="primary" data-act="copy-recipe" data-id="${r.id}">複製して自分用に直す</button>`;
 }
 
@@ -487,7 +594,7 @@ function viewProfile() {
   const now = new Date().getFullYear();
   const radio = (name, list, cur) => html`<div class="seg wide">${list.map(([v, l]) => html`<label><input type="radio" name="${name}" value="${v}" ${v === cur && 'checked'}><span>${l}</span></label>`)}</div>`;
   view.innerHTML = html`<header class="topbar">${first ? html`<span></span>` : html`<a href="#/settings" class="back">‹ 戻る</a>`}<h1>${first ? 'はじめに' : 'プロフィール'}</h1><span></span></header>
-    ${first && html`<p class="lead">食べたものを選ぶと、足りない栄養素と、今日食べるとよいものがわかります。まず、必要量を計算するための情報を入れてください。</p>`}
+    ${first ? buddy('hello', 'はじめまして、かぶまるだよ。あなたに必要な栄養を計算するから、教えてね。') : buddy('think', '体重や活動量が変わったら、ここで直してね。')}
     <form id="profile" novalidate>
       <fieldset><legend>生まれた年と月</legend><div class="pair">
         <select name="birthYear" aria-label="生まれた年"><option value="">年</option>${Array.from({ length: 103 }, (_, i) => now - 18 - i).map((y) => html`<option ${y === p?.birthYear && 'selected'} value="${y}">${y}年</option>`)}</select>
@@ -536,6 +643,7 @@ function viewSettings() {
   const req = reqFor(today());
   const auto = requirements({ ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, today())) });
   view.innerHTML = html`<header class="topbar"><span></span><h1>設定</h1><span></span></header>
+    ${buddy('think', '必要量や苦手な食材は、ここで変えられるよ。')}
     <p class="note">${NOTE}</p>
     <section class="block"><div class="head"><h2>プロフィール</h2><a href="#/profile">変更する</a></div>
       <p>${ageOn(p.birthYear, p.birthMonth, today())}歳・${p.sex === 'male' ? '男性' : '女性'}・${p.weight}kg・活動量 ${{ low: '低い', normal: 'ふつう', high: '高い' }[p.activity]}${p.menstruating ? '・月経あり' : ''}</p></section>
@@ -555,7 +663,7 @@ function viewSettings() {
     <section class="block"><h2>出典</h2><ul class="src">
       <li>日本食品標準成分表（八訂）増補2023年から引用<br><a href="https://www.mext.go.jp/a_menu/syokuhinseibun/mext_00001.html" target="_blank" rel="noopener">文部科学省のページを開く</a></li>
       <li>「日本人の食事摂取基準（2025年版）」（厚生労働省）を加工して作成<br><a href="https://www.mhlw.go.jp/stf/newpage_44138.html" target="_blank" rel="noopener">https://www.mhlw.go.jp/stf/newpage_44138.html</a></li></ul>
-      <p class="fine">「1個」「大さじ1」などの重さ、1回に食べる量、定番の献立の分量は、このアプリで決めた目安です。</p></section>`;
+      <p class="fine">「1個」「大さじ1」などの重さ、1回に食べる量、定番の献立の分量・作り方・所要時間は、このアプリで決めた目安です。</p></section>`;
   const foodIndex = buildIndex(FOODS.filter((f) => !ex.foods.includes(f.id)));
   $('#xq').oninput = (e) => {
     $('#xsug').innerHTML = search(foodIndex, e.target.value, 12).map((f) => html`<li class="row"><button type="button" class="row-main" data-act="exclude" data-id="${f.id}"><span class="row-name">${f.name}</span><span class="row-sub">除外する</span></button></li>`).join('');
@@ -662,7 +770,7 @@ const actions = {
   'copy-recipe': async (el) => {
     if (!leaveOk()) return;
     const r = findRecipe(el.dataset.id);
-    const copy = { id: newId(), name: `${r.name}（コピー）`, servings: r.servings, items: r.items.map((x) => [...x]) };
+    const copy = { id: newId(), name: `${r.name}（コピー）`, servings: r.servings, items: r.items.map((x) => [...x]), ...(r.minutes && { minutes: r.minutes }), ...(r.steps && { steps: [...r.steps] }) };
     await put('recipes', copy);
     ui.draft = null; ui.dirty = false;
     go(`#/recipe/${copy.id}`);
@@ -676,6 +784,26 @@ const actions = {
   },
   'plan-new': async () => { await newPlan(); render(); },
   'plan-meal': async (el) => { await newPlan(el.dataset.meal); render(true); },
+  'plan-limit': async (el) => {
+    const max = el.dataset.min ? +el.dataset.min : null;
+    await saveKv('settings', { ...state.settings, planMax: max });
+    // 作ってある献立は、記録していない食事を新しい上限で組み直す
+    if (state.plan && PLAN_MEALS.some((m) => !isAdded(m))) await newPlan();
+    render(true);
+  },
+  'radar-pick': (el) => {
+    const box = el.closest('.radarbox');
+    const { nv, req, dish } = charts.get(box.dataset.chart);
+    const out = $('.readout', box);
+    if (dish || !out) return;
+    const same = out.dataset.key === el.dataset.key;
+    out.dataset.key = same ? '' : el.dataset.key;
+    box.querySelectorAll('.r-item').forEach((g) => g.classList.toggle('picked', !same && g === el));
+    out.innerHTML = same ? '' : statusRow(NUTRIENT[el.dataset.key], req[el.dataset.key], nv);
+  },
+  'review-day': (el) => { ui.reviewDate = el.dataset.date; render(true); },
+  'review-month': (el) => { ui.month = shiftMonth(ui.month, +el.dataset.n); render(true); },
+  'review-open': () => { ui.date = ui.reviewDate; ui.mode = 'day'; go('#/today'); },
   'plan-add': (el) => recordPlan(el.dataset.meal ? [el.dataset.meal] : PLAN_MEALS),
   override: (el) => overrideSheet(el.dataset.key),
   allergen: (el) => saveExclude({ allergens: toggle(state.settings.exclude.allergens, el.dataset.a) }),
@@ -712,12 +840,13 @@ document.addEventListener('visibilitychange', () => {
 // ---- 画面の切り替え ----
 function render(keepScroll = false) {
   const y = scrollY;
+  charts = new Map();
   const [, name = 'today', arg] = location.hash.split('/');
   const page = state.profile ? name : 'profile';
   $('#tabs').hidden = !state.profile;
-  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', settings: 'settings', profile: 'settings' }[page];
+  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', review: 'review', settings: 'settings', profile: 'settings' }[page];
   document.querySelectorAll('#tabs a').forEach((a) => (a.hash === `#/${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, settings: viewSettings, profile: viewProfile };
+  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, review: viewReview, settings: viewSettings, profile: viewProfile };
   if (!views[page]) { location.replace('#/today'); return; }
   if (page !== 'add') ui.query = '';
   views[page](arg);

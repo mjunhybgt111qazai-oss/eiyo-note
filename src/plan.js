@@ -13,7 +13,7 @@ const BREAD = [['01026', 1, '6枚切り1枚'], ['01026', 2, '8枚切り1枚'], [
 const MORNING = [{ kind: 'food', id: '04046', amount: 1, unit: '1パック' }, { kind: 'food', id: '04047', amount: 1, unit: '1パック' }];
 const FRUIT = ['07107', '07176', '07027', '07040', '07062', '07054', '07168', '07012', '07049', '07088', '07116', '07097', '07124'];
 const DAIRY = ['13003', '13005', '13025', '13054', '04052'];
-const LIGHT = [...FRUIT, ...DAIRY, '05040', '05014', '02009', '05013', '13040', '02046'];
+const LIGHT = [...FRUIT, ...DAIRY, '05040', '05014', '02009', '05013', '13040'];
 
 const OF = { food: (x) => FOOD_BY_ID.get(x.id), recipe: (x) => STANDARD_RECIPES.find((r) => r.id === x.id) };
 function nutritionOf(x) {
@@ -44,10 +44,10 @@ function describe(x) {
   return out;
 }
 
-/** 除外する食材を使わない候補を、役割ごとに分ける。 */
-export function planPools(excl, energy) {
+/** 除外する食材を使わず、所要時間が上限（分）以内の候補を、役割ごとに分ける。 */
+export function planPools(excl, energy, maxMinutes = null) {
   const okFood = (x) => !isExcluded(FOOD_BY_ID.get(x.id), excl);
-  const recipes = STANDARD_RECIPES.filter((r) => !recipeExcluded(r, excl));
+  const recipes = STANDARD_RECIPES.filter((r) => !recipeExcluded(r, excl) && (maxMinutes == null || r.minutes <= maxMinutes));
   // 必要量が多い人は、丼やめん、主菜を1.5人前まで増やせるようにする
   const sizes = { dish: energy > 2300 ? [1, 1.5] : [1], main: energy > 2800 ? [1, 1.5] : [1] };
   const rec = (role, meal) => recipes.filter((r) => r.role === role && r.meals.includes(meal))
@@ -113,10 +113,11 @@ function repeats(items, avoid) {
 
 /**
  * 1日分の献立を作る。戻り値 { meals: { breakfast: [{ kind, id, amount, unit }], ... } }。作れないときは null。
+ * maxMinutes: 1品の所要時間の上限（分）。null なら上限なし
  * keep: 変えずに残す食事 / avoid: なるべく避けたい品の番号 / rng: 0以上1未満の乱数
  */
-export function makePlan({ req, excl, keep = {}, avoid = [], rng = Math.random }) {
-  const pools = planPools(excl, req.energy.target);
+export function makePlan({ req, excl, maxMinutes = null, keep = {}, avoid = [], rng = Math.random }) {
+  const pools = planPools(excl, req.energy.target, maxMinutes);
   const pick = (a) => a[Math.floor(rng() * a.length)];
   const open = PLAN_MEALS.filter((m) => !keep[m]);
   const shapes = Object.fromEntries(open.map((m) => {
