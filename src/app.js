@@ -1,0 +1,654 @@
+import { html } from './html.js';
+import { NUTRIENTS, NUTRIENT, fmt, KEYS } from './nutrients.js';
+import { FOODS, FOOD_BY_ID, STANDARD_RECIPES, GROUPS, ALLERGENS, candidates } from './catalog.js';
+import { averageOfDays, recipePerServing, sum } from './nutrition.js';
+import { ageOn, bandIndex, canChooseHigh, canMenstruate, requirements } from './requirements.js';
+import { judge, goalOf } from './status.js';
+import { recommend } from './recommend.js';
+import { buildIndex, search } from './search.js';
+import { MEALS, exportData, open, parseImport, put, remove, replaceAll, saveKv, state } from './store.js';
+import { amountText, compute, editRecord, history, makeRecord, newId, refKey, resolve } from './records.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const view = $('#view');
+const sheet = $('#sheet');
+const NOTE = '健康な18歳以上の方向けの目安です。妊娠中・授乳中や治療中の方は、医師や管理栄養士の指示を優先してください。';
+
+// ---- 日付 ----
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => iso(new Date());
+const shift = (s, n) => { const [y, m, d] = s.split('-').map(Number); return iso(new Date(y, m - 1, d + n)); };
+const dateLabel = (s) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return `${m}月${d}日（${'日月火水木金土'[new Date(y, m - 1, d).getDay()]}）`;
+};
+const mealName = (m) => MEALS.find(([k]) => k === m)[1];
+
+// ---- 画面の状態 ----
+const ui = { date: today(), mode: 'day', query: '', draft: null, dirty: false };
+let lastToday = today();
+const reqFor = (date) => {
+  const p = state.profile;
+  return requirements({ ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, date)) }, state.settings.overrides);
+};
+const recordsOn = (date) => state.records.filter((r) => r.date === date);
+
+let toastTimer;
+function toast(message, action) {
+  const t = $('#toast');
+  t.innerHTML = html`<span>${message}</span>${action && html`<button type="button">${action.label}</button>`}`;
+  t.classList.add('show');
+  if (action) $('button', t).onclick = () => { t.classList.remove('show'); action.run(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 6000 : 2600);
+}
+const guard = (fn) => async (...a) => {
+  try { await fn(...a); } catch (e) { console.error(e); toast(e.message || 'うまくいきませんでした。もう一度お試しください'); }
+};
+
+// ---- 今日 ----
+const LEVEL_CLASS = { low: 'low', near: 'near', ok: 'ok', over: 'over' };
+function goalText(key, req) {
+  const u = NUTRIENT[key].unit;
+  if (req.type === 'range') return `${fmt(key, req.min)}〜${fmt(key, req.max)} ${u}`;
+  if (req.type === 'max') return `${fmt(key, req.limit)} ${u}未満`;
+  return `${fmt(key, req.target)} ${u}`;
+}
+function diffText(key, req, nv, j) {
+  const { unit, digits } = NUTRIENT[key];
+  const v = nv.v[key];
+  // 画面に出ている数字どうしの差にそろえる。丸めて差が0になるときも、最小の桁を出す
+  const r = (x) => Math.round((x + 1e-9) * 10 ** digits);
+  const gap = (big, small) => fmt(key, Math.max(1, r(big) - r(small)) / 10 ** digits);
+  if (j.level === 'low' || j.level === 'near') return `あと ${gap(goalOf(req), v)} ${unit}`;
+  if (j.level === 'over') {
+    if (key === 'vitA') return `レチノールが上限 ${fmt(key, req.upper)} ${unit} を超過`;
+    const max = req.type === 'max' ? req.limit : req.type === 'range' ? req.max : req.upper;
+    return v - max < 10 ** -digits / 2 ? '目標の上限に到達' : `${gap(v, max)} ${unit} 超過`;
+  }
+  if (req.type === 'max') return `残り ${gap(req.limit, v)} ${unit}`;
+  if (req.type === 'range') return '範囲内';
+  return `${Math.floor(j.ratio * 100 + 1e-6)}%`;
+}
+function gauge(key, req, nv) {
+  const v = nv.v[key];
+  // 右端の位置。範囲の項目は、目標の帯が見えるように上限より少し先までとる
+  const full = req.type === 'range' ? req.max * 1.25 : req.type === 'max' ? req.limit * 1.25 : req.target * 1.25;
+  const pc = (x) => `${Math.min(100, (x / full) * 100).toFixed(1)}%`;
+  const from = req.type === 'range' ? req.min : req.type === 'max' ? 0 : req.target;
+  const to = req.type === 'range' ? req.max : req.type === 'max' ? req.limit : full;
+  return html`<span class="gauge" aria-hidden="true"><i class="zone" style="left:${pc(from)};right:calc(100% - ${pc(to)})"></i><i class="fill" style="width:${pc(v)}"></i></span>`;
+}
+const partial = html`<span class="partial">一部データなし</span>`;
+function statusRow(n, req, nv) {
+  const j = judge(n.key, req, nv);
+  return html`<li class="stat ${LEVEL_CLASS[j.level]}">
+    <span class="stat-name">${n.label}</span><b class="badge">${j.label}</b>
+    ${gauge(n.key, req, nv)}
+    <span class="stat-num"><b>${fmt(n.key, nv.v[n.key])}</b> / ${goalText(n.key, req)}</span><span class="stat-diff">${diffText(n.key, req, nv, j)}</span>
+    ${j.missing && partial}</li>`;
+}
+
+function recommendCard(total, req) {
+  const own = state.recipes;
+  const r = recommend({ candidates: candidates(own, state.settings.exclude), total, req });
+  let body;
+  if (r.state === 'energyReached') body = html`<p class="calm">今日のカロリーは足りています。足りない栄養素は、明日以降で補えば大丈夫です。</p>`;
+  else if (r.state === 'allMet') body = html`<p class="calm">足りない栄養素はありません。</p>`;
+  else if (r.state === 'none') body = html`<p class="calm">食塩やカロリーの範囲内で、いま足せるものが見つかりませんでした。明日以降で補えば大丈夫です。</p>`;
+  else body = html`<p class="lead">${r.short.map((s) => NUTRIENT[s.key].label).join('・')}を補える、1回分の量です。</p>
+    <ul class="rows">${r.items.map((c) => {
+      const t = resolve(c.kind, c.id);
+      const label = c.kind === 'food' ? servingText(t) : '1人前';
+      return html`<li class="row"><button type="button" class="row-main" data-act="pick" data-ref="${refKey(c.kind, c.id)}">
+        <span class="row-name">${c.name}</span><span class="row-sub">${label}・${fmt('energy', c.nv.v.energy)} kcal</span>
+        <span class="covers">${c.covers.map((x) => html`<em>${NUTRIENT[x.key].label} ${Math.round(x.share * 100)}%</em>`)}</span></button>
+        <button type="button" class="plus" data-act="quick-rec" data-ref="${refKey(c.kind, c.id)}" aria-label="${c.name}を記録に追加">＋</button></li>`;
+    })}</ul><p class="fine">％は1日の必要量に対する割合です。「生」は加熱する前の重さで、肉・魚・卵などは十分に火を通してください。</p>`;
+  return html`<section class="block"><h2>今日のおすすめ</h2>${body}</section>`;
+}
+const servingText = (t) => (t.unit === 'g' ? `${t.amount}g` : `${amountText(t.amount, t.unit)}（${Number((t.amount * t.units.find(([u]) => u === t.unit)[1]).toFixed(1))}g）`);
+
+function viewToday() {
+  const avg = ui.mode === 'avg';
+  const recs = recordsOn(ui.date);
+  const dates = Array.from({ length: 7 }, (_, i) => shift(ui.date, -i));
+  const week = averageOfDays(state.records, dates);
+  const nv = avg ? week.total : sum(recs.map((r) => r.nv));
+  const req = reqFor(ui.date);
+  const isToday = ui.date === today();
+  const empty = avg ? week.days === 0 : recs.length === 0;
+  view.innerHTML = html`
+    <header class="datebar">
+      <button type="button" data-act="day" data-n="-1" aria-label="前の日">‹</button>
+      <h1><label>${isToday && html`<small>今日</small>`}${dateLabel(ui.date)}<input type="date" id="date" value="${ui.date}" max="${today()}" aria-label="日付を選ぶ"></label></h1>
+      <button type="button" data-act="day" data-n="1" aria-label="次の日" ${isToday && 'disabled'}>›</button>
+    </header>
+    <div class="addbar" role="group" aria-label="食事を追加">${MEALS.map(([k, l]) => html`<a href="#/add/${k}"><span aria-hidden="true">＋</span>${l}<span class="sr">を追加</span></a>`)}</div>
+    <section class="block">
+      <div class="head"><h2>栄養のステータス</h2>
+        <div class="seg" role="group" aria-label="表示の切り替え">
+          <button type="button" data-act="mode" data-mode="day" aria-pressed="${!avg}">${isToday ? '今日' : 'この日'}</button>
+          <button type="button" data-act="mode" data-mode="avg" aria-pressed="${avg}">7日平均</button></div></div>
+      ${avg && html`<p class="lead">${dateLabel(dates[6])}からの7日間のうち、記録がある${week.days}日分の平均です。</p>`}
+      ${empty ? html`<p class="calm">${avg ? 'この7日間の記録はまだありません。' : 'まだ記録がありません。上の「＋朝」などから、食べたものを追加してください。'}</p>` : ''}
+      <ul class="stats ${empty && 'is-empty'}">${NUTRIENTS.map((n) => statusRow(n, req[n.key], nv))}</ul>
+      ${!avg && html`<p class="fine">必要量は毎日の習慣に対する目安です。1日だけで判断せず、7日平均も見てください。</p>`}
+    </section>
+    ${isToday && recommendCard(sum(recs.map((r) => r.nv)), req)}
+    <section class="block"><h2>${isToday ? '今日' : 'この日'}の食事</h2>
+      ${MEALS.map(([k, l]) => {
+        const list = recs.filter((r) => r.meal === k);
+        return html`<div class="meal"><h3>${l}${list.length > 0 && html`<small>${fmt('energy', sum(list.map((r) => r.nv)).v.energy)} kcal</small>`}<a href="#/add/${k}">追加</a></h3>
+          ${list.length > 0 && html`<ul class="rows">${list.map((r) => html`<li class="row"><button type="button" class="row-main" data-act="edit-record" data-id="${r.id}">
+            <span class="row-name">${r.name}</span><span class="row-sub">${amountText(r.amount, r.unit)}・${energyText(r.nv)}</span></button></li>`)}</ul>`}</div>`;
+      })}
+    </section>`;
+}
+const energyText = (nv) => (nv.m.includes('energy') && nv.v.energy === 0 ? 'カロリーのデータなし' : `${fmt('energy', nv.v.energy)} kcal`);
+
+// ---- 食事の追加 ----
+let index;
+const rebuildIndex = () => {
+  index = buildIndex([
+    ...state.recipes.map((r) => ({ kind: 'recipe', id: r.id, name: r.name })),
+    ...state.products.map((p) => ({ kind: 'product', id: p.id, name: p.name })),
+    ...FOODS.map((f) => ({ kind: 'food', id: f.id, name: f.name, alias: f.alias })),
+    ...STANDARD_RECIPES.map((r) => ({ kind: 'recipe', id: r.id, name: r.name, alias: r.alias })),
+  ]);
+};
+const KIND = { recipe: '献立', product: '市販品' };
+function pickRow(kind, id, amount, unit) {
+  const t = resolve(kind, id);
+  if (!t) return '';
+  const a = amount ?? t.amount;
+  const u = amount == null ? t.unit : unit;
+  const key = refKey(kind, id);
+  const fav = state.settings.favorites.includes(key);
+  return html`<li class="row"><button type="button" class="row-main" data-act="pick" data-ref="${key}" data-amount="${a}" data-unit="${u}">
+      <span class="row-name">${t.name}${KIND[kind] && html`<span class="kind">${KIND[kind]}</span>`}</span>
+      <span class="row-sub">${amountText(a, u)}・${energyText(compute(t, a, u))}</span></button>
+    <button type="button" class="star" data-act="fav" data-ref="${key}" aria-pressed="${fav}" aria-label="${t.name}をお気に入りにする">${fav ? '★' : '☆'}</button>
+    <button type="button" class="plus" data-act="quick" data-ref="${key}" data-amount="${a}" data-unit="${u}" aria-label="${t.name}を${amountText(a, u)}追加">＋</button></li>`;
+}
+function addResults() {
+  if (ui.query.trim()) {
+    const hits = search(index, ui.query);
+    return hits.length ? html`<ul class="rows">${hits.map((h) => pickRow(h.kind, h.id))}</ul>`
+      : html`<p class="calm">「${ui.query}」は見つかりませんでした。別の呼び方で探すか、市販品として手入力できます。</p>`;
+  }
+  const hist = history();
+  const favs = state.settings.favorites.map((k) => k.split(/:(.*)/s)).filter(([k, id]) => resolve(k, id));
+  const last = new Map(hist.map((r) => [refKey(r.kind, r.refId), r]));
+  const usable = (r) => resolve(r.kind, r.refId).units.some(([u]) => u === r.unit);
+  return html`
+    <h2>最近使ったもの</h2>${hist.length ? html`<ul class="rows">${hist.map((r) => (usable(r) ? pickRow(r.kind, r.refId, r.amount, r.unit) : pickRow(r.kind, r.refId)))}</ul>` : html`<p class="calm">記録すると、ここからすぐ追加できるようになります。</p>`}
+    <h2>お気に入り</h2>${favs.length ? html`<ul class="rows">${favs.map(([k, id]) => { const r = last.get(refKey(k, id)); return r && usable(r) ? pickRow(k, id, r.amount, r.unit) : pickRow(k, id); })}</ul>` : html`<p class="calm">☆を押したものが、ここに並びます。</p>`}`;
+}
+function viewAdd(meal) {
+  ui.meal = MEALS.some(([k]) => k === meal) ? meal : 'snack';
+  rebuildIndex();
+  view.innerHTML = html`
+    <header class="topbar"><a href="#/today" class="back">‹ 戻る</a><h1>食事の追加</h1><span></span></header>
+    <p class="lead center">${dateLabel(ui.date)}</p>
+    <div class="seg wide" role="group" aria-label="食事の区分">${MEALS.map(([k, l]) => html`<button type="button" data-act="meal" data-meal="${k}" aria-pressed="${k === ui.meal}">${l}</button>`)}</div>
+    <input type="search" id="q" value="${ui.query}" placeholder="食材・献立の名前で探す" aria-label="食材・献立の名前で探す" autocomplete="off" enterkeyhint="search">
+    <button type="button" class="link" data-act="new-product">見つからない市販品を手入力する</button>
+    <section class="block" id="results">${addResults()}</section>`;
+}
+
+// ---- シート ----
+function openSheet(content) {
+  sheet.innerHTML = html`<div class="sheet-body">${content}</div>`;
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+const closeSheet = () => sheet.open && sheet.close();
+const parseNum = (s) => {
+  const t = String(s).normalize('NFKC').replace(/,/g, '').trim();
+  return /^\d*\.?\d+$|^\d+\.$/.test(t) ? Number(t) : NaN;
+};
+const nutrientTable = (nv) => html`<dl class="nutri">${NUTRIENTS.map((n) => {
+  const miss = nv.m.includes(n.key);
+  return html`<div><dt>${n.label}</dt><dd>${miss && nv.v[n.key] === 0 ? html`<span class="partial">データなし</span>` : html`${fmt(n.key, nv.v[n.key])} ${n.unit}${miss && html` ${partial}`}`}</dd></div>`;
+})}</dl>`;
+
+/** 量の入力。target は resolve() の結果か、保存ずみの記録。 */
+function amountSheet(target, { amount, unit, meal, record }) {
+  openSheet(html`<form data-form="amount" novalidate>
+    <h2>${target.name}</h2>${target.food && html`<p class="fine">成分表の食品名: ${target.food.official}</p>`}
+    <div class="amount"><button type="button" data-act="step" data-n="-1" aria-label="減らす">−</button>
+      <input name="amount" inputmode="decimal" value="${Number(amount.toFixed(3))}" aria-label="量">
+      <button type="button" data-act="step" data-n="1" aria-label="増やす">＋</button>
+      <select name="unit" aria-label="単位">${target.units.map(([u, g]) => html`<option value="${u}" ${u === unit && 'selected'}>${u}${target.kind === 'food' && u !== 'g' ? `（${g}g）` : ''}</option>`)}</select></div>
+    ${target.kind === 'food' && html`<p class="fine">重さは、皮や芯を除いた食べる部分の目安です。</p>`}
+    <div class="seg wide" role="group" aria-label="食事の区分">${MEALS.map(([k, l]) => html`<label><input type="radio" name="meal" value="${k}" ${k === meal && 'checked'}><span>${l}</span></label>`)}</div>
+    <div id="preview"></div><p class="error" id="err" role="alert"></p>
+    <button class="primary">${record ? '変更を保存' : '追加する'}</button>
+    ${record ? html`<button type="button" class="danger" data-act="del-record" data-id="${record.id}">この記録を削除</button>`
+      : target.product && html`<button type="button" class="link" data-act="edit-product" data-id="${target.id}">この市販品を編集する</button>`}
+    <button type="button" class="link" data-act="close">閉じる</button></form>`);
+  const form = $('form', sheet);
+  const preview = () => {
+    const a = parseNum(form.amount.value);
+    $('#preview').innerHTML = a > 0 ? nutrientTable(compute(target, a, form.unit.value)) : html``;
+  };
+  let prevUnit = unit;
+  form.unit.onchange = () => {
+    // 単位を変えたときは、同じ重さになるように量を直さず、g⇔個の入れ間違いを防ぐため1回分に戻す
+    const g = target.units.find(([u]) => u === form.unit.value)[1];
+    const a = parseNum(form.amount.value);
+    const gPrev = target.units.find(([u]) => u === prevUnit)[1];
+    if (a > 0) form.amount.value = form.unit.value === 'g' ? Number((a * gPrev).toFixed(1)) : Math.max(0.5, Math.round(((a * gPrev) / g) * 2) / 2);
+    prevUnit = form.unit.value;
+    preview();
+  };
+  form.amount.oninput = preview;
+  preview();
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const a = parseNum(form.amount.value);
+    if (!(a > 0) || a > 100000) { $('#err').textContent = '量は0より大きい数字で入れてください。'; form.amount.focus(); return; }
+    const opt = { meal: form.meal.value, amount: a, unit: form.unit.value };
+    if (record) {
+      await put('records', editRecord(record, opt));
+      closeSheet(); render(true); toast('変更しました');
+    } else {
+      closeSheet();
+      await addRecord(target, opt);
+    }
+  });
+}
+async function addRecord(target, { meal, amount, unit }) {
+  const rec = makeRecord(target, { date: ui.date, meal, amount, unit });
+  await put('records', rec);
+  navigator.storage?.persist?.().catch(() => {});
+  if (location.hash.startsWith('#/add')) refreshResults();
+  else render(true);
+  toast(`${mealName(meal)}に「${target.name}」を追加しました`, { label: '取り消す', run: guard(async () => {
+    await remove('records', rec.id);
+    if (location.hash.startsWith('#/add')) refreshResults(); else render(true);
+  }) });
+}
+const refreshResults = () => { const el = $('#results'); if (el) el.innerHTML = addResults(); };
+const parseRef = (el) => el.dataset.ref.split(/:(.*)/s);
+const mealByClock = () => { const h = new Date().getHours(); return h < 4 ? 'snack' : h < 10 ? 'breakfast' : h < 15 ? 'lunch' : h < 17 ? 'snack' : 'dinner'; };
+
+function productSheet(product) {
+  openSheet(html`<form data-form="product" novalidate>
+    <h2>${product ? '市販品を編集' : '市販品を手入力'}</h2>
+    <p class="lead">パッケージの「1食あたり」の値を入れてください。書いていない項目は空欄のままにします（0とは区別します）。</p>
+    <label class="field"><span>商品名</span><input name="name" maxlength="80" value="${product?.name ?? ''}" required></label>
+    <div class="grid">${NUTRIENTS.map((n) => html`<label class="field"><span>${n.label}（${n.unit}）</span><input name="${n.key}" inputmode="decimal" value="${product?.values[n.key] ?? ''}"></label>`)}</div>
+    <p class="error" id="err" role="alert"></p><button class="primary">${product ? '変更を保存' : '保存して量を選ぶ'}</button>
+    ${product && html`<button type="button" class="danger" data-act="del-product" data-id="${product.id}">この市販品を削除</button>`}
+    <button type="button" class="link" data-act="close">閉じる</button></form>`);
+  const form = $('form', sheet);
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const name = form.elements.name.value.trim();
+    const values = {};
+    const fail = (msg, el) => { $('#err').textContent = msg; el.focus(); };
+    if (!name) return fail('商品名を入れてください。', form.elements.name);
+    for (const n of NUTRIENTS) {
+      const raw = form.elements[n.key].value.trim();
+      const v = raw === '' ? null : parseNum(raw);
+      if (Number.isNaN(v)) return fail(`${n.label}は0以上の数字で入れてください。`, form.elements[n.key]);
+      values[n.key] = v;
+    }
+    if (KEYS.every((k) => values[k] === null)) return fail('栄養素を1つ以上入れてください。', form.elements.energy);
+    const p = { id: product?.id ?? newId(), name, values };
+    await put('products', p);
+    rebuildIndex(); refreshResults();
+    if (product) { closeSheet(); toast('変更しました。これまでの記録の数値は変わりません'); } else amountSheet(resolve('product', p.id), { amount: 1, unit: '食', meal: ui.meal });
+  });
+}
+
+// ---- 献立 ----
+function viewRecipes() {
+  const card = (r) => {
+    const nv = recipePerServing(r, FOOD_BY_ID);
+    return html`<li class="row"><a class="row-main" href="#/recipe/${r.id}"><span class="row-name">${r.name}</span><span class="row-sub">1人前 ${fmt('energy', nv.v.energy)} kcal・たんぱく質 ${fmt('protein', nv.v.protein)} g・食塩 ${fmt('salt', nv.v.salt)} g</span></a>
+      <button type="button" class="mini" data-act="copy-recipe" data-id="${r.id}" aria-label="${r.name}を複製">複製</button></li>`;
+  };
+  const filter = (list) => (ui.rq?.trim() ? search(buildIndex(list), ui.rq, 100) : list);
+  const body = () => {
+    const own = filter(state.recipes);
+    const std = filter(STANDARD_RECIPES);
+    return html`<section class="block"><h2>自分の献立</h2>${own.length ? html`<ul class="rows">${own.map(card)}</ul>` : html`<p class="calm">${ui.rq ? '見つかりませんでした。' : 'まだありません。新しく登録するか、定番の献立を複製して作れます。'}</p>`}</section>
+      <section class="block"><h2>定番の献立</h2>${std.length ? html`<ul class="rows">${std.map(card)}</ul>` : html`<p class="calm">見つかりませんでした。</p>`}</section>`;
+  };
+  view.innerHTML = html`<header class="topbar"><span></span><h1>献立</h1><a href="#/recipe/new">新規登録</a></header>
+    <input type="search" id="rq" value="${ui.rq ?? ''}" placeholder="献立の名前で探す" aria-label="献立の名前で探す" autocomplete="off"><div id="list">${body()}</div>`;
+  $('#rq').oninput = (e) => { ui.rq = e.target.value; $('#list').innerHTML = body(); };
+}
+const findRecipe = (id) => state.recipes.find((r) => r.id === id) ?? STANDARD_RECIPES.find((r) => r.id === id);
+
+function viewRecipe(id) {
+  const src = id === 'new' ? null : findRecipe(id);
+  if (id !== 'new' && !src) { location.replace('#/recipes'); return; }
+  if (src?.std) return viewStandard(src);
+  if (ui.draft?.key !== id) {
+    ui.draft = { key: id, id: src?.id ?? newId(), name: src?.name ?? '', servings: String(src?.servings ?? 2), items: (src?.items ?? []).map(([f, a, u]) => ({ f, a: String(a), u })) };
+    ui.dirty = false;
+  }
+  const d = ui.draft;
+  view.innerHTML = html`<header class="topbar"><a href="#/recipes" class="back">‹ 戻る</a><h1>${src ? '献立の編集' : '献立の登録'}</h1><span></span></header>
+    <form id="recipe" novalidate>
+      <label class="field"><span>献立の名前</span><input name="name" maxlength="80" value="${d.name}"></label>
+      <label class="field short"><span>人数（この材料で何人前か）</span><input name="servings" inputmode="decimal" value="${d.servings}"></label>
+      <h2>材料</h2><ul class="ings" id="ings"></ul>
+      <input type="search" id="iq" placeholder="材料を探して追加" aria-label="材料を探して追加" autocomplete="off"><ul class="rows suggest" id="isug"></ul>
+      <p class="fine">生の重さで量ったら「生」、調理後なら「ゆで」「焼き」を選びます。揚げ物の油は、衣や材料が吸った量だけを入れてください。</p>
+      <h2>1人前の栄養素</h2><div id="calc" aria-live="polite"></div>
+      <p class="error" id="err" role="alert"></p><button class="primary">保存する</button>
+      ${src && html`<button type="button" class="link" data-act="copy-recipe" data-id="${src.id}">複製する</button><button type="button" class="danger" data-act="del-recipe" data-id="${src.id}">この献立を削除</button>`}
+    </form>`;
+  const form = $('#recipe');
+  const build = () => {
+    const servings = parseNum(d.servings);
+    const items = d.items.map((x) => [x.f, parseNum(x.a), x.u]);
+    if (!(servings > 0) || servings > 1000) return { error: '人数は0より大きい数字で入れてください。', at: form.servings };
+    if (!items.length) return { error: '材料を1つ以上追加してください。', at: $('#iq') };
+    const i = items.findIndex(([, a]) => !(a > 0) || a > 100000);
+    if (i >= 0) return { error: `「${FOOD_BY_ID.get(items[i][0]).name}」の量は0より大きい数字で入れてください。`, at: form.querySelectorAll('.ings input')[i] };
+    return { recipe: { id: d.id, name: d.name.trim(), servings, items } };
+  };
+  const calc = () => { const b = build(); $('#calc').innerHTML = b.recipe ? nutrientTable(recipePerServing(b.recipe, FOOD_BY_ID)) : html`<p class="calm">${b.error}</p>`; };
+  const list = () => {
+    $('#ings').innerHTML = d.items.map((x, i) => {
+      const f = FOOD_BY_ID.get(x.f);
+      return html`<li data-i="${i}"><span class="ing-name">${f.name}</span><input inputmode="decimal" value="${x.a}" aria-label="${f.name}の量">
+        <select aria-label="${f.name}の単位">${[...f.units, ['g', 1]].map(([u, g]) => html`<option value="${u}" ${u === x.u && 'selected'}>${u}${u === 'g' ? '' : `（${g}g）`}</option>`)}</select>
+        <button type="button" class="del" aria-label="${f.name}を外す">×</button></li>`;
+    }).join('');
+    calc();
+  };
+  list();
+  const change = () => { ui.dirty = true; calc(); };
+  form.elements.name.oninput = (e) => { d.name = e.target.value; ui.dirty = true; };
+  form.servings.oninput = (e) => { d.servings = e.target.value; change(); };
+  $('#ings').oninput = (e) => { const x = d.items[e.target.closest('li').dataset.i]; if (e.target.matches('input')) x.a = e.target.value; else x.u = e.target.value; change(); };
+  $('#ings').onclick = (e) => { if (!e.target.closest('.del')) return; d.items.splice(e.target.closest('li').dataset.i, 1); ui.dirty = true; list(); };
+  const foodIndex = buildIndex(FOODS);
+  $('#iq').oninput = (e) => {
+    $('#isug').innerHTML = search(foodIndex, e.target.value, 12).map((f) => html`<li class="row"><button type="button" class="row-main" data-food="${f.id}"><span class="row-name">${f.name}</span><span class="row-sub">${GROUPS[f.group]}</span></button></li>`).join('');
+  };
+  $('#iq').onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
+  $('#isug').onclick = (e) => {
+    const b = e.target.closest('[data-food]');
+    if (!b) return;
+    const t = resolve('food', b.dataset.food);
+    d.items.push({ f: t.id, a: String(t.amount), u: t.unit });
+    ui.dirty = true; $('#iq').value = ''; $('#isug').innerHTML = ''; list();
+    form.querySelector('.ings li:last-child input').focus();
+  };
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const b = build();
+    if (!d.name.trim()) { $('#err').textContent = '献立の名前を入れてください。'; form.elements.name.focus(); return; }
+    if (b.error) { $('#err').textContent = b.error; b.at?.focus(); return; }
+    await put('recipes', b.recipe);
+    ui.dirty = false; ui.draft = null;
+    go('#/recipes');
+    toast(src ? '保存しました。これまでの記録の数値は変わりません' : '登録しました');
+  });
+}
+function viewStandard(r) {
+  view.innerHTML = html`<header class="topbar"><a href="#/recipes" class="back">‹ 戻る</a><h1>定番の献立</h1><span></span></header>
+    <section class="block"><h2>${r.name}</h2><p class="lead">材料（${r.servings}人分）</p>
+    <ul class="plain">${r.items.map(([id, a, u]) => html`<li><span>${FOOD_BY_ID.get(id).name}</span><span>${amountText(a, u)}</span></li>`)}</ul></section>
+    <section class="block"><h2>1人前の栄養素</h2>${nutrientTable(recipePerServing(r, FOOD_BY_ID))}</section>
+    <button type="button" class="primary" data-act="copy-recipe" data-id="${r.id}">複製して自分用に直す</button>`;
+}
+
+// ---- プロフィール ----
+function viewProfile() {
+  const p = state.profile;
+  const first = !p;
+  const now = new Date().getFullYear();
+  const radio = (name, list, cur) => html`<div class="seg wide">${list.map(([v, l]) => html`<label><input type="radio" name="${name}" value="${v}" ${v === cur && 'checked'}><span>${l}</span></label>`)}</div>`;
+  view.innerHTML = html`<header class="topbar">${first ? html`<span></span>` : html`<a href="#/settings" class="back">‹ 戻る</a>`}<h1>${first ? 'はじめに' : 'プロフィール'}</h1><span></span></header>
+    ${first && html`<p class="lead">食べたものを選ぶと、足りない栄養素と、今日食べるとよいものがわかります。まず、必要量を計算するための情報を入れてください。</p>`}
+    <form id="profile" novalidate>
+      <fieldset><legend>生まれた年と月</legend><div class="pair">
+        <select name="birthYear" aria-label="生まれた年"><option value="">年</option>${Array.from({ length: 103 }, (_, i) => now - 18 - i).map((y) => html`<option ${y === p?.birthYear && 'selected'} value="${y}">${y}年</option>`)}</select>
+        <select name="birthMonth" aria-label="生まれた月"><option value="">月</option>${Array.from({ length: 12 }, (_, i) => i + 1).map((m) => html`<option ${m === p?.birthMonth && 'selected'} value="${m}">${m}月</option>`)}</select></div></fieldset>
+      <fieldset><legend>性別（必要量の表が男女別のため）</legend>${radio('sex', [['female', '女性'], ['male', '男性']], p?.sex)}</fieldset>
+      <label class="field short"><span>体重（kg）</span><input name="weight" inputmode="decimal" value="${p?.weight ?? ''}"></label>
+      <fieldset><legend>体を動かす量</legend><div class="choices">${[['low', '低い', '座っている時間がほとんど'], ['normal', 'ふつう', '座り仕事が中心で、通勤・買い物・家事や軽い運動もする'], ['high', '高い', '立ち仕事や移動が多い、または運動の習慣がある']]
+        .map(([v, l, h]) => html`<label><input type="radio" name="activity" value="${v}" ${v === p?.activity && 'checked'}><span><b>${l}</b>${h}</span></label>`)}</div><p class="fine" id="act-note"></p></fieldset>
+      <label class="check" id="mens"><input type="checkbox" name="menstruating" ${p?.menstruating && 'checked'}><span>月経がある（鉄の必要量が変わります）</span></label>
+      <p class="note">${NOTE}</p><p class="error" id="err" role="alert"></p>
+      <button class="primary">${first ? 'はじめる' : '保存する'}</button>
+      ${first && html`<button type="button" class="link" data-act="import">書き出したファイルを読み込む</button>`}
+      <p class="fine">入力した内容はこの端末の中だけに保存され、外部には送られません。</p></form>`;
+  const form = $('#profile');
+  const age = () => (form.birthYear.value && form.birthMonth.value ? ageOn(+form.birthYear.value, +form.birthMonth.value, today()) : null);
+  const sync = () => {
+    const a = age();
+    $('#mens').hidden = !(form.sex.value === 'female' && (a === null || (bandIndex(a) >= 0 && canMenstruate(a))));
+    const noHigh = a !== null && bandIndex(a) >= 0 && !canChooseHigh(a);
+    const high = form.querySelector('[value=high]');
+    high.disabled = noHigh;
+    if (noHigh && high.checked) form.querySelector('[value=normal]').checked = true;
+    $('#act-note').textContent = noHigh ? '75歳以上には「高い」の基準がないため、「低い」か「ふつう」から選びます。' : '';
+  };
+  form.onchange = sync;
+  sync();
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const fail = (msg, el) => { $('#err').textContent = msg; el?.focus(); };
+    const w = parseNum(form.weight.value);
+    if (age() === null) return fail('生まれた年と月を選んでください。', form.birthYear);
+    if (age() < 18) return fail('このアプリの必要量は18歳以上の方が対象です。18歳未満の方は計算できません。', form.birthYear);
+    if (!form.sex.value) return fail('性別を選んでください。', form.querySelector('[name=sex]'));
+    if (!(w >= 20 && w <= 300)) return fail('体重は20〜300kgの数字で入れてください。', form.weight);
+    if (!form.activity.value) return fail('体を動かす量を選んでください。', form.querySelector('[name=activity]'));
+    await saveKv('profile', { birthYear: +form.birthYear.value, birthMonth: +form.birthMonth.value, sex: form.sex.value, weight: w, activity: form.activity.value, menstruating: !$('#mens').hidden && form.menstruating.checked });
+    go(first ? '#/today' : '#/settings');
+    if (!first) toast('保存しました');
+  });
+}
+
+// ---- 設定 ----
+function viewSettings() {
+  const p = state.profile;
+  const { overrides: o, exclude: ex } = state.settings;
+  const req = reqFor(today());
+  const auto = requirements({ ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, today())) });
+  view.innerHTML = html`<header class="topbar"><span></span><h1>設定</h1><span></span></header>
+    <p class="note">${NOTE}</p>
+    <section class="block"><div class="head"><h2>プロフィール</h2><a href="#/profile">変更する</a></div>
+      <p>${ageOn(p.birthYear, p.birthMonth, today())}歳・${p.sex === 'male' ? '男性' : '女性'}・${p.weight}kg・活動量 ${{ low: '低い', normal: 'ふつう', high: '高い' }[p.activity]}${p.menstruating ? '・月経あり' : ''}</p></section>
+    <section class="block"><h2>1日の必要量</h2><p class="lead">プロフィールから自動で決まります。押すと手動で直せます。</p>
+      <ul class="rows">${NUTRIENTS.map((n) => html`<li class="row"><button type="button" class="row-main inline" data-act="override" data-key="${n.key}"><span class="row-name">${n.label}${o[n.key] !== undefined && html`<span class="kind">手動</span>`}</span><span class="row-sub">${goalText(n.key, req[n.key])}</span></button></li>`)}</ul>
+      <p class="fine">カロリーは中央の値 ${fmt('energy', auto.energy.target)} kcal の±10%を範囲としています（自動計算の場合）。</p></section>
+    <section class="block"><h2>おすすめから除外する食材</h2>
+      <p class="lead">選んだ食材と、それを使う献立を「今日のおすすめ」に出しません。</p>
+      <div class="chips" role="group" aria-label="アレルギーのまとめ除外">${Object.entries(ALLERGENS).map(([k, l]) => html`<button type="button" data-act="allergen" data-a="${k}" aria-pressed="${ex.allergens.includes(k)}">${l}</button>`)}</div>
+      <p class="fine">まとめ除外は、一般的な原材料をもとにした目安です。市販品に含まれるアレルゲンは製品ごとに違うため、必ずパッケージの表示を確認してください。</p>
+      <ul class="tags">${ex.foods.map((id) => html`<li>${FOOD_BY_ID.get(id).name}<button type="button" data-act="unexclude" data-id="${id}" aria-label="${FOOD_BY_ID.get(id).name}の除外をやめる">×</button></li>`)}</ul>
+      <input type="search" id="xq" placeholder="除外する食材を探す" aria-label="除外する食材を探す" autocomplete="off"><ul class="rows suggest" id="xsug"></ul></section>
+    <section class="block"><h2>データの書き出し・読み込み</h2>
+      <p>記録はこの端末のブラウザの中だけにあります。<b>ブラウザのデータを消すと、記録も消えます。</b>ときどきファイルに書き出して保管してください。</p>
+      <div class="pair"><button type="button" class="secondary" data-act="export">書き出す</button><button type="button" class="secondary" data-act="import">読み込む</button></div>
+      <p class="fine">ファイルには体重や食事の記録が含まれます。保管場所に注意してください。</p></section>
+    <section class="block"><h2>出典</h2><ul class="src">
+      <li>日本食品標準成分表（八訂）増補2023年から引用<br><a href="https://www.mext.go.jp/a_menu/syokuhinseibun/mext_00001.html" target="_blank" rel="noopener">文部科学省のページを開く</a></li>
+      <li>「日本人の食事摂取基準（2025年版）」（厚生労働省）を加工して作成<br><a href="https://www.mhlw.go.jp/stf/newpage_44138.html" target="_blank" rel="noopener">https://www.mhlw.go.jp/stf/newpage_44138.html</a></li></ul>
+      <p class="fine">「1個」「大さじ1」などの重さ、1回に食べる量、定番の献立の分量は、このアプリで決めた目安です。</p></section>`;
+  const foodIndex = buildIndex(FOODS.filter((f) => !ex.foods.includes(f.id)));
+  $('#xq').oninput = (e) => {
+    $('#xsug').innerHTML = search(foodIndex, e.target.value, 12).map((f) => html`<li class="row"><button type="button" class="row-main" data-act="exclude" data-id="${f.id}"><span class="row-name">${f.name}</span><span class="row-sub">除外する</span></button></li>`).join('');
+  };
+}
+function overrideSheet(key) {
+  const n = NUTRIENT[key];
+  const p = state.profile;
+  const cur = state.settings.overrides;
+  const age = Math.max(18, ageOn(p.birthYear, p.birthMonth, today()));
+  const { [key]: mine, ...others } = cur;
+  const auto = requirements({ ...p, age }, others)[key];
+  const now = reqFor(today())[key];
+  const both = key === 'fat' || key === 'carb';
+  const show = (v) => Number(v.toFixed(n.digits));
+  openSheet(html`<form novalidate><h2>${n.label}の必要量</h2>
+    <p class="lead">自動計算: ${key === 'energy' ? `${fmt(key, auto.target)} kcal（±10%）` : goalText(key, auto)}</p>
+    ${both ? html`<div class="pair"><label class="field"><span>下限（g）</span><input name="min" inputmode="decimal" value="${show(now.min)}"></label><label class="field"><span>上限（g）</span><input name="max" inputmode="decimal" value="${show(now.max)}"></label></div>`
+      : html`<label class="field"><span>${n.type === 'max' ? 'この値未満' : '1日の量'}（${n.unit}）</span><input name="val" inputmode="decimal" value="${show(now.target ?? now.limit)}"></label>`}
+    ${key === 'energy' && html`<p class="fine">カロリーを直すと、脂質と炭水化物の範囲も合わせて変わります。</p>`}
+    <p class="error" id="err" role="alert"></p><button class="primary">保存する</button>
+    ${mine !== undefined && html`<button type="button" class="link" id="auto">自動計算に戻す</button>`}<button type="button" class="link" data-act="close">閉じる</button></form>`);
+  const form = $('form', sheet);
+  const save = async (v) => {
+    await saveKv('settings', { ...state.settings, overrides: v === undefined ? others : { ...others, [key]: v } });
+    closeSheet(); render(true); toast(v === undefined ? '自動計算に戻しました' : '保存しました');
+  };
+  if ($('#auto')) $('#auto').onclick = guard(() => save(undefined));
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const v = both ? { min: parseNum(form.min.value), max: parseNum(form.max.value) } : parseNum(form.val.value);
+    const ok = both ? v.min > 0 && v.max >= v.min : v > 0;
+    if (!ok) { $('#err').textContent = both ? '下限は0より大きく、上限は下限以上の数字で入れてください。' : '0より大きい数字で入れてください。'; return; }
+    await save(v);
+  });
+}
+const saveExclude = async (patch) => {
+  await saveKv('settings', { ...state.settings, exclude: { ...state.settings.exclude, ...patch } });
+  render(true);
+};
+const toggle = (list, x) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
+
+function exportFile() {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(exportData())], { type: 'application/json' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: `栄養ノート_${today()}.json` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  toast('ファイルに書き出しました');
+}
+function importFile() {
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+  input.onchange = guard(async () => { if (input.files[0]) await confirmImport(await input.files[0].text()); });
+  input.click();
+}
+async function confirmImport(text) {
+  const data = parseImport(text);
+  const days = new Set(data.records.map((r) => r.date)).size;
+  const mine = state.records.length + state.recipes.length + state.products.length;
+  openSheet(html`<h2>データを読み込みますか？</h2><p>ファイルの内容: 食事の記録 ${data.records.length}件（${days}日分）、自分の献立 ${data.recipes.length}件、市販品 ${data.products.length}件</p>
+    ${(mine > 0 || state.profile) && html`<p><b>いまこの端末にあるデータは、すべて置き換わります</b>（食事の記録 ${state.records.length}件、自分の献立 ${state.recipes.length}件、市販品 ${state.products.length}件）。元には戻せません。</p>`}
+    <button type="button" class="primary" id="do-import">読み込む</button><button type="button" class="link" data-act="close">やめる</button>`);
+  $('#do-import').onclick = guard(async () => {
+    await replaceAll(data);
+    closeSheet(); ui.draft = null; ui.date = today();
+    go('#/today');
+    toast('読み込みました');
+  });
+}
+
+// ---- 操作 ----
+const actions = {
+  day: (el) => { ui.date = shift(ui.date, +el.dataset.n); if (ui.date > today()) ui.date = today(); render(true); },
+  mode: (el) => { ui.mode = el.dataset.mode; render(true); },
+  meal: (el) => { ui.meal = el.dataset.meal; history_.replaceState(null, '', `#/add/${ui.meal}`); view.querySelectorAll('[data-act=meal]').forEach((b) => b.setAttribute('aria-pressed', b === el)); },
+  pick: (el) => {
+    const t = resolve(...parseRef(el));
+    amountSheet(t, { amount: el.dataset.amount ? +el.dataset.amount : t.amount, unit: el.dataset.unit ?? t.unit, meal: location.hash.startsWith('#/add') ? ui.meal : mealByClock() });
+  },
+  quick: (el) => addRecord(resolve(...parseRef(el)), { meal: ui.meal, amount: +el.dataset.amount, unit: el.dataset.unit }),
+  'quick-rec': (el) => { const t = resolve(...parseRef(el)); return addRecord(t, { meal: mealByClock(), amount: t.amount, unit: t.unit }); },
+  fav: async (el) => { await saveKv('settings', { ...state.settings, favorites: toggle(state.settings.favorites, el.dataset.ref) }); refreshResults(); },
+  'edit-record': (el) => { const r = state.records.find((x) => x.id === el.dataset.id); amountSheet(r, { ...r, record: r }); },
+  'del-record': async (el) => {
+    const r = state.records.find((x) => x.id === el.dataset.id);
+    await remove('records', r.id); closeSheet(); render(true);
+    toast(`「${r.name}」を削除しました`, { label: '元に戻す', run: guard(async () => { await put('records', r); render(true); }) });
+  },
+  step: (el) => {
+    const i = sheet.querySelector('[name=amount]');
+    const unit = sheet.querySelector('[name=unit]').value;
+    const s = unit === 'g' ? 10 : 0.5;
+    const v = parseNum(i.value) || 0;
+    i.value = Number(Math.max(s, v + s * el.dataset.n).toFixed(2));
+    i.dispatchEvent(new Event('input'));
+  },
+  close: closeSheet,
+  'new-product': () => productSheet(null),
+  'edit-product': (el) => productSheet(state.products.find((p) => p.id === el.dataset.id)),
+  'del-product': async (el) => {
+    const p = state.products.find((x) => x.id === el.dataset.id);
+    await remove('products', p.id); rebuildIndex(); closeSheet(); refreshResults();
+    toast(`「${p.name}」を削除しました`, { label: '元に戻す', run: guard(async () => { await put('products', p); rebuildIndex(); refreshResults(); }) });
+  },
+  'copy-recipe': async (el) => {
+    if (!leaveOk()) return;
+    const r = findRecipe(el.dataset.id);
+    const copy = { id: newId(), name: `${r.name}（コピー）`, servings: r.servings, items: r.items.map((x) => [...x]) };
+    await put('recipes', copy);
+    ui.draft = null; ui.dirty = false;
+    go(`#/recipe/${copy.id}`);
+    toast('複製しました');
+  },
+  'del-recipe': async (el) => {
+    const r = state.recipes.find((x) => x.id === el.dataset.id);
+    await remove('recipes', r.id);
+    ui.draft = null; ui.dirty = false; go('#/recipes');
+    toast(`「${r.name}」を削除しました`, { label: '元に戻す', run: guard(async () => { await put('recipes', r); render(true); }) });
+  },
+  override: (el) => overrideSheet(el.dataset.key),
+  allergen: (el) => saveExclude({ allergens: toggle(state.settings.exclude.allergens, el.dataset.a) }),
+  exclude: (el) => saveExclude({ foods: [...state.settings.exclude.foods, el.dataset.id] }),
+  unexclude: (el) => saveExclude({ foods: state.settings.exclude.foods.filter((x) => x !== el.dataset.id) }),
+  export: exportFile,
+  import: importFile,
+};
+const history_ = window.history;
+/** 画面を移る。いまと同じURLなら hashchange が起きないので、自分で描き直す。 */
+const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+const leaveOk = () => !ui.dirty || confirm('保存していない変更があります。破棄しますか？');
+
+let busy = false; // 連打で二重に記録しない
+document.addEventListener('click', guard(async (e) => {
+  const link = e.target.closest('a[href^="#/"]');
+  if (link) { if (!leaveOk()) e.preventDefault(); else if (ui.dirty) { ui.dirty = false; ui.draft = null; } return; }
+  if (e.target === sheet) return closeSheet();
+  const el = e.target.closest('[data-act]');
+  if (!el || busy) return;
+  busy = true;
+  try { await actions[el.dataset.act](el); } finally { busy = false; }
+}));
+document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.query = e.target.value; refreshResults(); } });
+document.addEventListener('change', (e) => { if (e.target.id === 'date' && e.target.value) { ui.date = e.target.value > today() ? today() : e.target.value; render(true); } });
+document.addEventListener('visibilitychange', () => {
+  // 日付が変わってから開き直したら、新しい「今日」に進める
+  if (document.hidden || today() === lastToday) return;
+  if (ui.date === lastToday) ui.date = today();
+  lastToday = today();
+  if (state.profile && location.hash === '#/today' && !sheet.open) render(true);
+});
+
+// ---- 画面の切り替え ----
+function render(keepScroll = false) {
+  const y = scrollY;
+  const [, name = 'today', arg] = location.hash.split('/');
+  const page = state.profile ? name : 'profile';
+  $('#tabs').hidden = !state.profile;
+  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', settings: 'settings', profile: 'settings' }[page];
+  document.querySelectorAll('#tabs a').forEach((a) => (a.hash === `#/${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, settings: viewSettings, profile: viewProfile };
+  if (!views[page]) { location.replace('#/today'); return; }
+  if (page !== 'add') ui.query = '';
+  views[page](arg);
+  scrollTo(0, keepScroll ? y : 0);
+}
+addEventListener('hashchange', () => { closeSheet(); render(); });
+
+open().then(() => {
+  if (!location.hash) location.replace('#/today');
+  render();
+}).catch((e) => {
+  console.error(e);
+  view.innerHTML = html`<p class="note">この端末のブラウザに記録を保存できませんでした。プライベートブラウズを使っている場合は、通常の画面で開き直してください。</p>`;
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('オフライン対応を準備できませんでした', e));
