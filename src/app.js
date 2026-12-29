@@ -732,4 +732,10 @@ open().then(() => {
   console.error(e);
   view.innerHTML = html`<p class="note">この端末のブラウザに記録を保存できませんでした。プライベートブラウズを使っている場合は、通常の画面で開き直してください。</p>`;
 });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('オフライン対応を準備できませんでした', e));
+if ('serviceWorker' in navigator) {
+  const updating = !!navigator.serviceWorker.controller; // 初めて開いたときは知らせない
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updating) toast('アプリが新しくなりました', { label: '更新', run: () => { if (leaveOk()) location.reload(); } });
+  });
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('オフライン対応を準備できませんでした', e));
+}
