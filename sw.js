@@ -1,5 +1,5 @@
 // tools/build-sw.mjs が生成。直接編集しない。
-const CACHE = 'eiyo-note-649368f239dc';
+const CACHE = 'eiyo-note-a9af1aeb2510';
 const FILES = [
   "./",
   "data/dri.js",
@@ -25,6 +25,8 @@ const FILES = [
   "styles.css"
 ];
 self.addEventListener('install', (e) => {
+  // 古いタブが残っていても、次に開いたときから新しい版にする（画面は起動時に全部読み込むので、混ざらない）
+  self.skipWaiting();
   // HTTPキャッシュの古いファイルが混ざらないよう、必ず取り直す
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
