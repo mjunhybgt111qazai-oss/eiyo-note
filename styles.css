@@ -212,3 +212,13 @@ textarea { padding: 10px 12px; line-height: 1.6; resize: vertical; }
 .time { display: inline-block; font-size: 12px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 0 7px; margin-right: 7px; }
 .limit { margin-bottom: 14px; } .limit .chips { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0; gap: 6px; } .limit .chips button { padding: 0; font-size: 14px; white-space: nowrap; }
 #rq { margin-bottom: 22px; }
+
+/* コース */
+.course { background: var(--paper); border-radius: 18px; padding: 8px 14px; } .course .mini { padding: 0; display: grid; place-items: center; }
+.cgoal { display: grid; grid-template-columns: 76px 1fr auto; align-items: baseline; gap: 8px; font-size: 14px; font-variant-numeric: tabular-nums; } .cgoal b { font-size: 18px; white-space: nowrap; } .cgoal small { font-size: 13px; font-weight: 400; color: var(--sub); } .cgoal em { font-style: normal; font-weight: 600; font-size: 13px; }
+.course-bar { margin-bottom: 12px; } .course-bar i { background: var(--ok-fill); }
+.bymeal { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; } .bymeal li { background: var(--accent-soft); border-radius: 10px; padding: 5px 0; } .bymeal span { display: block; font-size: 12px; } .bymeal b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.courses li { background: var(--paper); border: 2px solid transparent; border-radius: 18px; padding: 14px; margin-bottom: 12px; } .courses .on { border-color: var(--accent); }
+.courses li > p { font-size: 14px; } .courses dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; } .courses dl div { background: var(--accent-soft); border-radius: 10px; padding: 7px 12px; } .courses dt { font-size: 12px; } .courses dd { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.heightform { display: grid; grid-template-columns: 1fr 96px; gap: 0 10px; align-items: end; margin-bottom: 12px; } .heightform .field { margin: 0; } .heightform .primary { min-height: 48px; margin: 0; } .heightform p { grid-column: 1 / -1; }
+.plancourse { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 600; margin-bottom: 6px; } .plancourse .mini { display: grid; place-items: center; padding: 0; }
