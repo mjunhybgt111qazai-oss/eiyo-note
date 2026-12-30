@@ -1,10 +1,12 @@
 // tools/build-sw.mjs が生成。直接編集しない。
-const CACHE = 'eiyo-note-5d58c290cab8';
+const CACHE = 'eiyo-note-caedd3a74de2';
+const CAMERA = 'eiyo-cam-052385c8124a';
 const FILES = [
   "./",
   "data/dri.js",
   "data/foods.js",
   "data/methods.js",
+  "data/photo-labels.js",
   "data/recipes.js",
   "icons/icon-180.png",
   "icons/icon-192.png",
@@ -12,12 +14,15 @@ const FILES = [
   "index.html",
   "manifest.webmanifest",
   "src/app.js",
+  "src/camera.js",
   "src/catalog.js",
   "src/course.js",
   "src/html.js",
+  "src/label-text.js",
   "src/mascot.js",
   "src/nutrients.js",
   "src/nutrition.js",
+  "src/photo-worker.js",
   "src/plan.js",
   "src/radar.js",
   "src/recommend.js",
@@ -38,10 +43,20 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((ks) => Promise.all(ks.filter((k) => k.startsWith('eiyo-note-') && k !== CACHE).map((k) => caches.delete(k))))
+    .then((ks) => Promise.all(ks.filter((k) => /^eiyo-(note|cam)-/.test(k) && k !== CACHE && k !== CAMERA).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  if (new URL(e.request.url).pathname.includes('/vendor/')) {
+    e.respondWith(caches.open(CAMERA).then(async (c) => {
+      const hit = await c.match(e.request.url);
+      if (hit) return hit;
+      const res = await fetch(e.request.url, { cache: 'no-cache' });
+      if (res.status === 200) e.waitUntil(c.put(e.request.url, res.clone()).catch(() => {}));
+      return res;
+    }));
+    return;
+  }
   e.respondWith(caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })).then((hit) => hit ?? fetch(e.request)));
 });
