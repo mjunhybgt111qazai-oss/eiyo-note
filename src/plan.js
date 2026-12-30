@@ -171,10 +171,10 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
 }
 
 // 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、次に買う種類、料理の重なりの順に見る
-const WEEK = { short: 4, buy: 0.6, again: { main: 1, side: 0.4 }, next: 0.5, food: 0.15, avoid: 1.5, moves: 60000, hot: 0.8, cold: 0.03 };
+const WEEK = { short: 10, buy: 1.3, again: { main: 1.2, side: 0.4 }, next: 0.5, food: 0.15, avoid: 1.5, moves: 90000, hot: 0.8, cold: 0.03 };
 function agains(x, n) {
   if (x.kind !== 'recipe') return x.id.startsWith('01') || n < 4 ? 0 : WEEK.food * (n - 3) ** 2; // 単品は週3回までは気にしない
-  return n < 2 ? 0 : WEEK.again[/^(main|dish)/.test(x.role) ? 'main' : 'side'] * ((n * (n - 1)) / 2);
+  return n < 2 ? 0 : WEEK.again[/^(main|dish)/.test(x.role) ? 'main' : 'side'] * (n - 1) ** 2; // 3回、4回と続くほど強く避ける
 }
 
 /**
@@ -222,7 +222,7 @@ export function makeWeek({ days, excl, maxMinutes = null, snackMax, rng = Math.r
   for (const day of week) for (const m of PLAN_MEALS) move(day[m], 1);
   const free = plans.map((d, i) => i).filter((i) => plans[i].open.length);
   // 一部だけ作り直すときは、入れ替える食事の数に合わせて試す回数を減らす
-  const MOVES = Math.min(WEEK.moves, free.reduce((a, i) => a + plans[i].open.length, 0) * 3000);
+  const MOVES = Math.min(WEEK.moves, free.reduce((a, i) => a + plans[i].open.length, 0) * 4000);
   for (let k = 0; k < MOVES; k++) {
     const heat = WEEK.hot * (WEEK.cold / WEEK.hot) ** (k / MOVES);
     const i = pick(free); const d = plans[i]; const m = pick(d.open); const old = week[i][m];
