@@ -1,6 +1,7 @@
 // 買い物リスト。献立の材料を、売っている形にそろえて売り場ごとにまとめる。
 import { FOOD_BY_ID } from './catalog.js';
 import { toGrams } from './nutrition.js';
+import { amountText } from './records.js';
 
 export const SECTIONS = [['veg', '野菜・果物・きのこ'], ['meat', '肉・魚'], ['daily', '卵・乳製品・豆腐など'], ['staple', 'パン・めん・もち'], ['other', '缶詰・乾物・お菓子など'], ['pantry', '家にあるか確かめるもの']];
 // 調理後の重さで登録してある材料 → [買う食品, 重さの倍率]。倍率は目安（例: ほうれん草1束 生200g → ゆで140g）
@@ -30,6 +31,8 @@ function sectionOf(id, name) {
   if (DRY.test(name)) return 'other';
   return { '01': 'staple', '02': 'veg', '04': 'daily', '06': 'veg', '07': 'veg', '08': 'veg', '10': 'meat', '11': 'meat', '12': 'daily', '13': 'daily' }[g] ?? 'other';
 }
+/** 買う形にそろえた食品番号。家にある前提の調味料・米などは null。 */
+export const buyIdOf = (id) => { const [b] = BUY[id] ?? [id]; return sectionOf(b, NAMES[b] ?? FOOD_BY_ID.get(b).name) === 'pantry' ? null : b; };
 const COUNT = /^(中|M|葉|全形|コップ|\d枚切り)?1(個|本|袋|パック|玉|枚|束|株|丁|缶|尾|切れ|節|かけ|合|杯|cm)$/;
 const SPOON = /^(大さじ|小さじ)1$/;
 // 半分では買えない・数えないもの。卵、1枚・1切れ・1パックなど
@@ -49,7 +52,7 @@ function countOf(id, grams, section) {
 export const roundGrams = (g) => (g < 10 ? Math.max(1, Math.ceil(g - 0.05)) : Math.ceil((g - 0.05) / 5) * 5);
 
 /**
- * items: 献立の品 [{ kind, id, amount, unit }] / recipeOf: 番号から献立を返す関数 / people: 何人分か
+ * items: 献立の品 [{ kind, id, amount, unit, day }]（day は曜日。料理名に添える） / recipeOf: 番号から献立を返す関数 / people: 何人分か
  * 戻り値: [{ key, name, items: [{ id, name, grams, count, uses }] }]（空の売り場は入らない）
  */
 export function shoppingList(items, recipeOf, people = 1) {
@@ -65,7 +68,7 @@ export function shoppingList(items, recipeOf, people = 1) {
     if (x.kind === 'food') add(x.id, toGrams(FOOD_BY_ID.get(x.id), x.amount, x.unit), null);
     else {
       const r = recipeOf(x.id);
-      for (const [id, amount, unit] of r.items) add(id, (toGrams(FOOD_BY_ID.get(id), amount, unit) * x.amount) / r.servings, r.name);
+      for (const [id, amount, unit] of r.items) add(id, (toGrams(FOOD_BY_ID.get(id), amount, unit) * x.amount) / r.servings, x.day ? `${r.name}（${x.day}）` : r.name);
     }
   }
   const all = [...need.values()].map((x) => {
@@ -77,3 +80,12 @@ export function shoppingList(items, recipeOf, people = 1) {
 }
 /** チェックしたときの量で足りていれば、買った扱いにする。献立や人数を変えて量が増えたら外れる。 */
 export const isBought = (x, bought) => (bought[x.id] ?? 0) >= x.grams - 0.01;
+
+export const gramText = (x) => `${roundGrams(x.grams).toLocaleString('ja-JP')}g`;
+/** メモアプリなどに貼れる文章。まだチェックしていないものだけを入れる。全部そろっていれば空文字。 */
+export function memoText(sections, bought, title) {
+  const parts = sections.map((s) => ({ name: s.name, items: s.items.filter((x) => !isBought(x, bought)) })).filter((s) => s.items.length);
+  if (!parts.length) return '';
+  const line = (x) => `・${x.name} ${x.count ? `${amountText(x.count.amount, x.count.unit)}（${gramText(x)}）` : gramText(x)}`;
+  return [title, ...parts.map((s) => `■${s.name}\n${s.items.map(line).join('\n')}`)].join('\n\n');
+}

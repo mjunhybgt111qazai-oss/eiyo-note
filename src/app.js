@@ -6,8 +6,8 @@ import { ageOn, bandIndex, canChooseHigh, canMenstruate, requirements } from './
 import { judge, goalOf } from './status.js';
 import { COURSES, courseState } from './course.js';
 import { recommend } from './recommend.js';
-import { DIET_SNACK_MAX, PLAN_MEALS, makePlan, planMisses, planTotal } from './plan.js';
-import { isBought, roundGrams, shoppingList } from './shopping.js';
+import { DIET_SNACK_MAX, PLAN_MEALS, avoidFor, makePlan, planMisses, planTotal, stockOf } from './plan.js';
+import { gramText, isBought, memoText, shoppingList } from './shopping.js';
 import { buddy } from './mascot.js';
 import { radar, radarLegend, shortName } from './radar.js';
 import { okCount, richFoods, totalsByDate, weeklyShortages } from './review.js';
@@ -241,6 +241,7 @@ function viewToday() {
     ${avg ? buddy('note', empty ? '記録がたまると、1週間の平均が見られるよ。' : `${week.days}日分の平均だよ。1日ずつより、こっちが大事。`) : dayTalk(nv, req, { empty, isToday })}
     <div class="addbar" role="group" aria-label="食事を追加">${MEALS.map(([k, l]) => html`<a href="#/add/${k}"><span aria-hidden="true">＋</span>${l}<span class="sr">を追加</span></a>`)}</div>
     ${isToday && html`<a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>`}
+    ${isToday && weekToday()}
     ${isToday && courseCard(recs, req)}
     <section class="block">
       <div class="head"><h2>栄養バランス</h2>
@@ -262,6 +263,8 @@ function viewToday() {
       })}
     </section>`;
 }
+/** 1週間の献立に今日の分があれば、今日の画面から開けるようにする。 */
+const weekToday = () => { const d = weekDays().find((x) => x.date === today()); return d && html`<a class="planlink" href="#/week"><b>1週間の献立：今日の分</b><span>${mainNames(d.meals)}</span></a>`; };
 const energyText = (nv) => (nv.m.includes('energy') && nv.v.energy === 0 ? 'カロリーのデータなし' : `${fmt('energy', nv.v.energy)} kcal`);
 
 // ---- 食事の追加 ----
@@ -458,7 +461,11 @@ function viewReview() {
 // ---- おまかせ献立 ----
 const excluded = () => state.settings.exclude;
 /** 保存してある献立のうち、いまも使える品だけを返す。 */
-const planMeals = () => state.plan && Object.fromEntries(PLAN_MEALS.map((m) => [m, (state.plan.meals[m] ?? []).filter((x) => resolve(x.kind, x.id)?.units.some(([u]) => u === x.unit))]));
+const usableMeals = (meals) => Object.fromEntries(PLAN_MEALS.map((m) => [m, (meals[m] ?? []).filter((x) => resolve(x.kind, x.id)?.units.some(([u]) => u === x.unit))]));
+const planMeals = () => state.plan && usableMeals(state.plan.meals);
+/** いまの設定（必要量・除外・所要時間・コース）で、その日の献立を1日分作る。 */
+const buildDay = (date, keep, avoid, stock) => makePlan({ req: reqFor(date), excl: excluded(), maxMinutes: state.settings.planMax, snackMax: courseNow().course === 'diet' ? DIET_SNACK_MAX : undefined, keep, avoid, stock });
+const NO_PLAN = '条件に合う献立を作れませんでした。所要時間の上限をのばすか、設定で除外する食材を減らしてください';
 async function newPlan(meal) {
   const old = planMeals();
   // 記録ずみの食事は変えない（二重の記録を防ぐ）。すべて記録ずみなら、新しく全部作る
@@ -466,33 +473,140 @@ async function newPlan(meal) {
   const fixed = !old ? [] : meal ? PLAN_MEALS.filter((m) => m !== meal) : done.length < PLAN_MEALS.length ? done : [];
   const keep = Object.fromEntries(fixed.map((m) => [m, old[m]]));
   const avoid = old ? PLAN_MEALS.filter((m) => !fixed.includes(m)).flatMap((m) => old[m]).map((x) => x.id) : [];
-  const made = makePlan({ req: reqFor(today()), excl: excluded(), maxMinutes: state.settings.planMax, snackMax: courseNow().course === 'diet' ? DIET_SNACK_MAX : undefined, keep, avoid });
-  if (!made) { toast('条件に合う献立を作れませんでした。所要時間の上限をのばすか、設定で除外する食材を減らしてください'); return; }
+  const made = buildDay(today(), keep, avoid);
+  if (!made) { toast(NO_PLAN); return; }
   const added = Object.fromEntries(fixed.filter((m) => done.includes(m)).map((m) => [m, state.plan.added[m]]));
   await saveKv('plan', { date: today(), meals: made.meals, added });
   // 1日分を食べ終えて次の献立にしたら、買い物のチェックもやり直す
   if (done.length === PLAN_MEALS.length && !meal && state.shop) await saveKv('shop', { ...state.shop, bought: {} });
 }
 const isAdded = (m) => (state.plan?.added?.[m] ?? []).some((id) => state.records.some((r) => r.id === id && r.date === today()));
-/** 献立を今日の記録に入れる。二重に入れないよう、記録ずみの食事は飛ばす。 */
-async function recordPlan(meals) {
-  const all = planMeals();
+/** 献立の食事を date の記録に入れ、{ 食事: [記録の番号] } を返す。 */
+async function addMeals(date, all, meals) {
   const added = {};
   const at = Date.now();
-  for (const m of meals.filter((k) => all[k].length && !isAdded(k))) {
+  for (const m of meals) {
     added[m] = [];
     for (const x of all[m]) {
-      const rec = { ...makeRecord(resolve(x.kind, x.id), { date: today(), meal: m, amount: x.amount, unit: x.unit }), at: at + Object.values(added).flat().length };
+      const rec = { ...makeRecord(resolve(x.kind, x.id), { date, meal: m, amount: x.amount, unit: x.unit }), at: at + Object.values(added).flat().length };
       await put('records', rec);
       added[m].push(rec.id);
     }
   }
-  await saveKv('plan', { ...state.plan, added: { ...state.plan.added, ...added } });
   navigator.storage?.persist?.().catch(() => {});
-  render(true);
-  const ids = Object.values(added).flat();
-  toast(`今日の記録に${ids.length}品を追加しました`, { label: '取り消す', run: guard(async () => { for (const id of ids) await remove('records', id); render(true); }) });
+  return added;
 }
+const addedToast = (date, added) => {
+  const ids = Object.values(added).flat();
+  toast(`${date === today() ? '今日' : dateLabel(date)}の記録に${ids.length}品を追加しました`, { label: '取り消す', run: guard(async () => { for (const id of ids) await remove('records', id); render(true); }) });
+};
+/** 献立を今日の記録に入れる。二重に入れないよう、記録ずみの食事は飛ばす。 */
+async function recordPlan(meals) {
+  const all = planMeals();
+  const added = await addMeals(today(), all, meals.filter((k) => all[k].length && !isAdded(k)));
+  await saveKv('plan', { ...state.plan, added: { ...state.plan.added, ...added } });
+  render(true);
+  addedToast(today(), added);
+}
+
+// ---- 1週間の献立 ----
+const WEEK = 7;
+/** 献立を作ったときの条件。変わったら「作り直すと反映される」と知らせる。 */
+const planTerms = () => JSON.stringify([state.settings.planMax ?? null, courseNow().course, state.settings.exclude, state.settings.overrides]);
+const weekDays = () => (state.week?.days ?? []).map((d) => ({ ...d, meals: usableMeals(d.meals) }));
+const dayAdded = (d, m) => (d.added?.[m] ?? []).some((id) => state.records.some((r) => r.id === id && r.date === d.date));
+const daysApart = (a, b) => Math.abs(Math.round((Date.parse(a) - Date.parse(b)) / 864e5));
+const othersOf = (days, date) => days.filter((d) => d.date !== date).map((d) => ({ gap: daysApart(d.date, date), meals: d.meals }));
+/** start から7日分を作る。すでに記録した食事はそのまま残す。 */
+async function newWeek(start) {
+  const old = weekDays();
+  const before = [state.week, state.shop];
+  const days = [];
+  for (let i = 0; i < WEEK; i++) {
+    const date = shift(start, i);
+    const was = old.find((d) => d.date === date);
+    const fixed = was ? PLAN_MEALS.filter((m) => dayAdded(was, m)) : [];
+    if (fixed.length === PLAN_MEALS.length) { days.push(was); continue; }
+    const made = buildDay(date, Object.fromEntries(fixed.map((m) => [m, was.meals[m]])), [...avoidFor(othersOf(days, date)), ...(was ? avoidFor([{ gap: 0, meals: was.meals }]) : [])], stockOf(days.map((d) => d.meals)));
+    if (!made) { toast(NO_PLAN); return; }
+    days.push({ date, meals: made.meals, added: Object.fromEntries(fixed.map((m) => [m, was.added[m]])) });
+  }
+  await saveKv('week', { days, terms: planTerms() });
+  // 別の週に進んだら、買い物のチェックもやり直す
+  if (state.shop && old[0]?.date !== start) await saveKv('shop', { ...state.shop, weekBought: {} });
+  ui.weekOpen = new Set([days[0].date]);
+  render();
+  if (old.length) toast('1週間分を作り直しました', { label: '元に戻す', run: guard(async () => { await saveKv('week', before[0]); await saveKv('shop', before[1]); render(true); }) });
+}
+/** 1日分、または1食だけを作り直す。 */
+async function redoDay(date, meal) {
+  const days = weekDays();
+  const d = days.find((x) => x.date === date);
+  const open = PLAN_MEALS.filter((m) => (meal ? m === meal : true) && !dayAdded(d, m));
+  if (!open.length) return;
+  const keep = Object.fromEntries(PLAN_MEALS.filter((m) => !open.includes(m)).map((m) => [m, d.meals[m]]));
+  const made = buildDay(date, keep, [...avoidFor(othersOf(days, date)), ...open.flatMap((m) => d.meals[m]).map((x) => x.id)], stockOf(days.filter((x) => x.date !== date).map((x) => x.meals)));
+  if (!made) { toast(NO_PLAN); return; }
+  await saveKv('week', { ...state.week, days: state.week.days.map((x) => (x.date === date ? { ...x, meals: made.meals } : x)) });
+  render(true);
+}
+async function recordDay(date, meal) {
+  const d = weekDays().find((x) => x.date === date);
+  const added = await addMeals(date, d.meals, PLAN_MEALS.filter((m) => (!meal || m === meal) && d.meals[m].length && !dayAdded(d, m)));
+  await saveKv('week', { ...state.week, days: state.week.days.map((x) => (x.date === date ? { ...x, added: { ...x.added, ...added } } : x)) });
+  render(true);
+  addedToast(date, added);
+}
+/** 昼と夕の主な料理の名前。 */
+const mainNames = (meals) => ['lunch', 'dinner'].flatMap((m) => meals[m]).filter((x) => x.kind === 'recipe' && ['main', 'dish'].includes(findRecipe(x.id).role)).map((x) => findRecipe(x.id).name).join('・');
+function viewWeek() {
+  ui.from = '#/week';
+  const days = weekDays();
+  const now = today();
+  const over = days.length > 0 && days.at(-1).date < now;
+  const top = html`<header class="topbar"><a href="#/recipes" class="back">‹ 献立</a><h1>1週間の献立</h1><span></span></header>`;
+  const course = html`<p class="plancourse"><span>${COURSES[courseNow().course].name}コースの目標で作ります</span><a class="mini" href="#/course">変える</a></p>`;
+  const make = (label, cls) => html`<div class="weekmake"><button type="button" class="${cls}" data-act="week-new" data-date="${now}">今日から${label}</button><button type="button" class="${cls}" data-act="week-new" data-date="${shift(now, 1)}">明日から${label}</button></div>`;
+  if (!days.length || over) {
+    view.innerHTML = html`${top}${buddy('cook', over ? '前の1週間が終わったよ。次の1週間を作ろう。' : '7日分の献立と、買い物のメモをまとめて作るよ。')}
+      <p class="lead">1日ごとに必要量に合わせ、同じ料理が続かず、買う材料が増えすぎないように組み合わせます。設定で除外した食材は使いません。</p>
+      ${course}${limitPicker()}${make('作る', 'primary')}<p class="note plan-note">${NOTE}</p>`;
+    return;
+  }
+  ui.weekOpen ??= new Set([days.some((d) => d.date === now) ? now : days[0].date]);
+  const rows = days.map((d) => ({ d, nv: planTotal(d.meals), misses: planMisses(planTotal(d.meals), reqFor(d.date)) }));
+  const good = rows.filter((r) => !r.misses.length).length;
+  view.innerHTML = html`${top}${buddy(good === WEEK ? 'cook' : 'think', good === WEEK ? '7日とも、13項目すべてが1日の目安に入る献立だよ。' : `7日のうち${good}日は、13項目すべてが目安に入ったよ。`)}
+    ${course}${limitPicker()}
+    ${state.week.terms !== planTerms() && html`<p class="note">この献立は、いまと違う設定（コース・所要時間・除外など）で作ったものです。作り直すと、いまの設定になります。</p>`}
+    <a class="planlink shoplink" href="#/shop/week"><b>1週間分の材料メモ</b><span>買うものを売り場ごとにまとめて見る・コピーする</span></a>
+    ${rows.map(({ d, nv, misses }) => {
+      const left = PLAN_MEALS.filter((m) => d.meals[m].length && !dayAdded(d, m));
+      const canAdd = d.date <= now; // まだ来ていない日は、食べた記録にできない
+      const name = d.date === now ? '今日' : dateLabel(d.date);
+      return html`<details class="weekday" data-day="${d.date}" ${ui.weekOpen.has(d.date) && 'open'}><summary><span><b>${dateLabel(d.date)}${d.date === now && html`<small>今日</small>`}</b><span class="row-sub">${mainNames(d.meals)}</span></span><span class="kcal">${fmt('energy', nv.v.energy)} kcal</span></summary>
+        <p class="fine">${misses.length ? `目安から外れた項目：${misses.map((x) => `${NUTRIENT[x.key].label}（${x.label}）`).join('、')}` : '13項目すべてが目安に入っています。'}</p>
+        ${PLAN_MEALS.map((m) => mealBlock(m, d.meals[m], {
+          change: !dayAdded(d, m) && html`<button type="button" class="mini" data-act="week-redo" data-date="${d.date}" data-meal="${m}" aria-label="${name}の${mealName(m)}だけ変える">ここだけ変える</button>`,
+          foot: dayAdded(d, m) ? html`<p class="done">${name}の記録に追加ずみ</p>` : canAdd && html`<button type="button" class="link" data-act="week-add" data-date="${d.date}" data-meal="${m}">${mealName(m)}を${name}の記録に追加</button>`,
+        }))}
+        ${left.length > 0 && html`<button type="button" class="secondary" data-act="week-redo" data-date="${d.date}">この日を作り直す</button>`}
+        ${canAdd && left.length > 0 && html`<button type="button" class="primary" data-act="week-add" data-date="${d.date}">${left.length === PLAN_MEALS.length ? '1日分' : '残り'}をまとめて${name}の記録に追加</button>`}
+      </details>`;
+    })}
+    <section class="block"><h2>1週間分を作り直す</h2><p class="fine">記録ずみの食事は、同じ日が入っていればそのまま残します。</p>${make('作り直す', 'secondary')}</section>
+    <p class="fine">重さは食べる部分の目安で、「生」は加熱する前の重さです。ごはんとだしは用意してある前提です。肉・魚・卵などは十分に火を通してください。</p>
+    <p class="note">${NOTE}</p>`;
+}
+/** 1食分の献立の一覧。 */
+const mealBlock = (m, items, { change, foot }) => html`<section class="block planmeal"><div class="head"><h2>${m === 'snack' ? mealName(m) : `${mealName(m)}食`}${items.length > 0 && html`<small>${fmt('energy', sum(items.map((x) => compute(resolve(x.kind, x.id), x.amount, x.unit))).v.energy)} kcal${mealMinutes(items)}</small>`}</h2>${change}</div>
+  ${items.length ? html`<ul class="rows">${items.map((x) => {
+    const t = resolve(x.kind, x.id);
+    const inner = html`<span class="row-name">${t.name}</span><span class="row-sub">${x.kind === 'recipe' && html`<span class="time">${findRecipe(x.id).minutes}分</span>`}${planAmount(t, x)}・${energyText(compute(t, x.amount, x.unit))}</span>`;
+    return html`<li class="row">${x.kind === 'recipe' ? html`<a class="row-main" href="#/recipe/${x.id}">${inner}</a><span class="go" aria-hidden="true">作り方 ›</span>` : html`<div class="row-main">${inner}</div>`}</li>`;
+  })}</ul>${foot}` : html`<p class="calm">合う品が見つかりませんでした。</p>`}</section>`;
+
+// ---- おまかせ献立（1日分）の画面 ----
 const LIMITS = [null, 10, 15, 20, 30, 45];
 const limitPicker = () => html`<fieldset class="limit"><legend>1品の所要時間の上限</legend><div class="chips" role="group" aria-label="1品の所要時間の上限">${LIMITS.map((m) => html`<button type="button" data-act="plan-limit" data-min="${m ?? ''}" aria-pressed="${(state.settings.planMax ?? null) === m}">${m ? `${m}分` : 'なし'}</button>`)}</div></fieldset>`;
 function viewPlan() {
@@ -516,43 +630,60 @@ function viewPlan() {
     ${course}${limitPicker()}
     <button type="button" class="secondary" data-act="plan-new">${left.length === 0 || PLAN_MEALS.every((m) => !isAdded(m)) ? '別の献立にする' : '記録していない食事を作り直す'}</button>
     ${left.length > 0 && html`<a class="planlink shoplink" href="#/shop"><b>買い物リスト</b><span>この献立の材料をまとめて見る</span></a>`}
-    ${PLAN_MEALS.map((m) => html`<section class="block planmeal"><div class="head"><h2>${m === 'snack' ? mealName(m) : `${mealName(m)}食`}${meals[m].length > 0 && html`<small>${fmt('energy', sum(meals[m].map((x) => compute(resolve(x.kind, x.id), x.amount, x.unit))).v.energy)} kcal${mealMinutes(meals[m])}</small>`}</h2>
-        ${!isAdded(m) && html`<button type="button" class="mini" data-act="plan-meal" data-meal="${m}" aria-label="${mealName(m)}だけ変える">ここだけ変える</button>`}</div>
-      ${meals[m].length ? html`<ul class="rows">${meals[m].map((x) => {
-        const t = resolve(x.kind, x.id);
-        const inner = html`<span class="row-name">${t.name}</span><span class="row-sub">${x.kind === 'recipe' && html`<span class="time">${findRecipe(x.id).minutes}分</span>`}${planAmount(t, x)}・${energyText(compute(t, x.amount, x.unit))}</span>`;
-        return html`<li class="row">${x.kind === 'recipe' ? html`<a class="row-main" href="#/recipe/${x.id}">${inner}</a><span class="go" aria-hidden="true">作り方 ›</span>` : html`<div class="row-main">${inner}</div>`}</li>`;
-      })}</ul>${isAdded(m) ? html`<p class="done">今日の記録に追加ずみ</p>` : html`<button type="button" class="link" data-act="plan-add" data-meal="${m}">${mealName(m)}を今日の記録に追加</button>`}` : html`<p class="calm">合う品が見つかりませんでした。</p>`}</section>`)}
+    ${PLAN_MEALS.map((m) => mealBlock(m, meals[m], {
+      change: !isAdded(m) && html`<button type="button" class="mini" data-act="plan-meal" data-meal="${m}" aria-label="${mealName(m)}だけ変える">ここだけ変える</button>`,
+      foot: isAdded(m) ? html`<p class="done">今日の記録に追加ずみ</p>` : html`<button type="button" class="link" data-act="plan-add" data-meal="${m}">${mealName(m)}を今日の記録に追加</button>`,
+    }))}
     ${left.length > 0 && html`<button type="button" class="primary" data-act="plan-add">${left.length === PLAN_MEALS.length ? '1日分' : '残り'}をまとめて今日の記録に追加</button>`}
     <section class="block planstat"><h2>この献立の1日の合計</h2>${statusBlock(nv, req)}</section>
     <p class="fine">調理の時間は1品ずつ作ったときの合計です。同時に進めれば短くなります。ごはんとだしは用意してある前提です。</p>
     <p class="fine">すでに食べたものは計算に入れていません。重さは食べる部分の目安で、「生」は加熱する前の重さです。肉・魚・卵などは十分に火を通してください。</p>
     <p class="note">${NOTE}</p>`;
 }
-const shopState = () => ({ people: 1, bought: {}, ...state.shop });
-/** 買い物リスト。今日の記録に入れた食事は、もう食べたので除く。 */
-const shopSections = () => { const meals = planMeals(); return shoppingList(PLAN_MEALS.filter((m) => !isAdded(m)).flatMap((m) => meals[m]), findRecipe, shopState().people); };
-const shopTalk = (list, bought) => {
-  const items = list.filter((s) => s.key !== 'pantry').flatMap((s) => s.items);
-  const left = items.filter((x) => !isBought(x, bought)).length;
+const shopState = () => ({ people: 1, bought: {}, weekBought: {}, ...state.shop });
+const youbi = (date) => dateLabel(date).match(/（(.)）/)[1];
+/** 材料が必要な食事。もう記録した食事と、過ぎた日の分は除く。 */
+const shopItems = (week) => {
+  if (week) return weekDays().filter((d) => d.date >= today()).flatMap((d) => PLAN_MEALS.filter((m) => !dayAdded(d, m)).flatMap((m) => d.meals[m].map((x) => ({ ...x, day: youbi(d.date) }))));
+  const meals = planMeals();
+  return meals ? PLAN_MEALS.filter((m) => !isAdded(m)).flatMap((m) => meals[m]) : [];
+};
+/** 開いている買い物リスト（1日分か1週間分）の中身。 */
+const shopNow = (week = location.hash === '#/shop/week') => {
+  const s = shopState();
+  return { week, key: week ? 'weekBought' : 'bought', people: s.people, bought: s[week ? 'weekBought' : 'bought'], list: shoppingList(shopItems(week), findRecipe, s.people) };
+};
+const shopTalk = ({ list, bought }) => {
+  const left = list.filter((s) => s.key !== 'pantry').flatMap((s) => s.items).filter((x) => !isBought(x, bought)).length;
   return left ? `買うものは、あと${left}品だよ。家にあるものもチェックしてね。` : '買うものは全部そろったよ！';
 };
-function viewShop() {
-  const top = html`<header class="topbar"><a href="#/plan" class="back">‹ 戻る</a><h1>買い物リスト</h1><span></span></header>`;
-  const list = planMeals() ? shopSections() : [];
+const shortDate = (s) => s.split('-').slice(1).map(Number).join('/');
+const memoNow = () => {
+  const s = shopNow();
+  const days = s.week ? weekDays().filter((d) => d.date >= today()) : [];
+  return memoText(s.list, s.bought, `買い物メモ ${s.week ? `${shortDate(days[0].date)}〜${shortDate(days.at(-1).date)}` : '1日分'}（${s.people}人分）`);
+};
+const usesText = (uses) => `${uses.slice(0, 3).join('・')}${uses.length > 3 ? `・ほか${uses.length - 3}品` : ''}`;
+function viewShop(arg) {
+  const week = arg === 'week';
+  const back = week ? '#/week' : '#/plan';
+  const top = html`<header class="topbar"><a href="${back}" class="back">‹ 戻る</a><h1>${week ? '1週間分の材料' : '買い物リスト'}</h1><span></span></header>`;
+  const s = shopNow(week);
+  const { list, people, bought } = s;
   if (!list.length) {
-    view.innerHTML = html`${top}${buddy('think', state.plan ? 'この献立は全部記録ずみだよ。' : '先に献立を作ってね。')}<a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>`;
+    view.innerHTML = html`${top}${buddy('think', (week ? state.week : state.plan) ? 'この献立で、これから買うものはないよ。' : '先に献立を作ってね。')}<a class="planlink" href="${back}"><b>${week ? '1週間の献立' : 'おまかせ献立'}</b><span>${week ? '7日分をまとめて作る' : '1日分をバランスよく自動で作る'}</span></a>`;
     return;
   }
-  const { people, bought } = shopState();
-  const eaten = PLAN_MEALS.filter(isAdded);
-  view.innerHTML = html`${top}${buddy('note', shopTalk(list, bought))}
+  const eaten = week ? [] : PLAN_MEALS.filter(isAdded);
+  view.innerHTML = html`${top}${buddy('note', shopTalk(s))}
     <fieldset class="limit"><legend>何人分</legend><div class="chips" role="group" aria-label="何人分">${[1, 2, 3, 4, 5, 6].map((n) => html`<button type="button" data-act="shop-people" data-n="${n}" aria-pressed="${n === people}">${n}人</button>`)}</div></fieldset>
-    ${eaten.length > 0 && html`<p class="fine">記録ずみの${eaten.map(mealName).join('・')}の材料は除いています。</p>`}
-    ${list.map((s) => html`<section class="block"><h2>${s.name}</h2><ul class="rows shop">${s.items.map((x) => html`<li class="row"><label class="row-main"><input type="checkbox" data-shop="${x.id}" data-g="${x.grams}" ${isBought(x, bought) && 'checked'}>
-      <span class="shop-text"><span class="row-name">${x.name}</span>${x.uses.length > 0 && html`<span class="row-sub">${x.uses.join('・')}</span>`}</span>
-      <span class="shop-num">${x.count ? html`<b>${amountText(x.count.amount, x.count.unit)}</b><small>${roundGrams(x.grams)}g</small>` : html`<b>${roundGrams(x.grams)}g</b>`}</span></label></li>`)}</ul></section>`)}
+    <div class="weekmake"><button type="button" class="secondary" data-act="memo-copy">メモをコピー</button>${navigator.share && html`<button type="button" class="secondary" data-act="memo-share">メモアプリなどに送る</button>`}</div>
+    <p class="fine">${week ? '過ぎた日と記録ずみの食事の材料は除いています。' : eaten.length > 0 && `記録ずみの${eaten.map(mealName).join('・')}の材料は除いています。`}メモには、チェックしていない材料だけが入ります。</p>
+    ${list.map((sec) => html`<section class="block"><h2>${sec.name}</h2><ul class="rows shop">${sec.items.map((x) => html`<li class="row"><label class="row-main"><input type="checkbox" data-shop="${x.id}" data-g="${x.grams}" ${isBought(x, bought) && 'checked'}>
+      <span class="shop-text"><span class="row-name">${x.name}</span>${x.uses.length > 0 && html`<span class="row-sub">${usesText(x.uses)}</span>`}</span>
+      <span class="shop-num">${x.count ? html`<b>${amountText(x.count.amount, x.count.unit)}</b><small>${gramText(x)}</small>` : html`<b>${gramText(x)}</b>`}</span></label></li>`)}</ul></section>`)}
     <button type="button" class="link" data-act="shop-clear">チェックをすべて外す</button>
+    ${week && html`<p class="fine">（ ）の中は使う曜日です。肉や魚など日持ちしないものは、冷凍するか、2回に分けて買ってください。</p>`}
     <p class="fine">重さは食べる部分の目安です。皮や種、骨がある食材は少し多めに用意してください。個数は切り上げています。ゆで野菜やごはんは、生の野菜や米の重さに直しています。</p>`;
 }
 /** 1品ずつ順に作ったときの合計時間。 */
@@ -582,6 +713,7 @@ function viewRecipes() {
   view.innerHTML = html`<header class="topbar"><span></span><h1>献立</h1><a href="#/recipe/new">新規登録</a></header>
     ${buddy('cook', '何を作ろうか？作り方と時間ものせてあるよ。')}
     <a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>
+    <a class="planlink" href="#/week"><b>1週間の献立</b><span>7日分と、材料のメモをまとめて作る</span></a>
     <input type="search" id="rq" value="${ui.rq ?? ''}" placeholder="献立の名前で探す" aria-label="献立の名前で探す" autocomplete="off"><div id="list">${body()}</div>`;
   $('#rq').oninput = (e) => { ui.rq = e.target.value; $('#list').innerHTML = body(); };
   $('#list').onclick = (e) => { const b = e.target.closest('[data-role]'); if (b) { ui.role = b.dataset.role; $('#list').innerHTML = body(); } };
@@ -879,7 +1011,7 @@ const actions = {
     const max = el.dataset.min ? +el.dataset.min : null;
     await saveKv('settings', { ...state.settings, planMax: max });
     // 作ってある献立は、記録していない食事を新しい上限で組み直す
-    if (state.plan && PLAN_MEALS.some((m) => !isAdded(m))) await newPlan();
+    if (location.hash === '#/plan' && state.plan && PLAN_MEALS.some((m) => !isAdded(m))) await newPlan();
     render(true);
   },
   course: async (el) => {
@@ -900,10 +1032,24 @@ const actions = {
     box.querySelectorAll('.r-item').forEach((g) => g.classList.toggle('picked', !same && g === el));
     out.innerHTML = same ? '' : statusRow(NUTRIENT[el.dataset.key], req[el.dataset.key], nv);
   },
+  'week-new': (el) => newWeek(el.dataset.date),
+  'week-redo': (el) => redoDay(el.dataset.date, el.dataset.meal),
+  'week-add': (el) => recordDay(el.dataset.date, el.dataset.meal),
+  'memo-copy': async () => {
+    const text = memoNow();
+    if (!text) { toast('買うものは全部そろっています'); return; }
+    try { await navigator.clipboard.writeText(text); } catch { throw new Error('コピーできませんでした。もう一度お試しください'); }
+    toast('メモをコピーしました。メモアプリなどに貼り付けられます');
+  },
+  'memo-share': async () => {
+    const text = memoNow();
+    if (!text) { toast('買うものは全部そろっています'); return; }
+    try { await navigator.share({ text }); } catch (e) { if (e.name !== 'AbortError') throw new Error('送れませんでした。「メモをコピー」をお使いください'); }
+  },
   'shop-people': async (el) => { await saveKv('shop', { ...shopState(), people: +el.dataset.n }); render(true); },
   'shop-clear': async () => {
     const before = shopState();
-    await saveKv('shop', { ...before, bought: {} }); render(true);
+    await saveKv('shop', { ...before, [shopNow().key]: {} }); render(true);
     toast('チェックを外しました', { label: '元に戻す', run: guard(async () => { await saveKv('shop', before); render(true); }) });
   },
   'review-day': (el) => { ui.reviewDate = el.dataset.date; render(true); },
@@ -939,12 +1085,14 @@ document.addEventListener('change', (e) => { if (e.target.id === 'date' && e.tar
 document.addEventListener('change', guard(async (e) => {
   const { shop: id, g } = e.target.dataset;
   if (!id) return;
-  const { [id]: _, ...rest } = shopState().bought;
-  const saving = saveKv('shop', { ...shopState(), bought: e.target.checked ? { ...rest, [id]: +g } : rest });
+  const { key, bought } = shopNow();
+  const { [id]: _, ...rest } = bought;
+  const saving = saveKv('shop', { ...shopState(), [key]: e.target.checked ? { ...rest, [id]: +g } : rest });
   const talk = $('.buddy p', view); // 描き直さず、ひとことだけ変える
-  if (talk) talk.textContent = shopTalk(shopSections(), state.shop.bought);
+  if (talk) talk.textContent = shopTalk(shopNow());
   await saving;
 }));
+document.addEventListener('toggle', (e) => { const d = e.target.dataset?.day; if (d) ui.weekOpen[e.target.open ? 'add' : 'delete'](d); }, true);
 document.addEventListener('visibilitychange', () => {
   // 日付が変わってから開き直したら、新しい「今日」に進める
   if (document.hidden || today() === lastToday) return;
@@ -960,9 +1108,9 @@ function render(keepScroll = false) {
   const [, name = 'today', arg] = location.hash.split('/');
   const page = state.profile ? name : 'profile';
   $('#tabs').hidden = !state.profile;
-  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', shop: 'recipes', course: 'today', review: 'review', settings: 'settings', profile: 'settings' }[page];
+  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', week: 'recipes', shop: 'recipes', course: 'today', review: 'review', settings: 'settings', profile: 'settings' }[page];
   document.querySelectorAll('#tabs a').forEach((a) => (a.hash === `#/${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, shop: viewShop, course: viewCourse, review: viewReview, settings: viewSettings, profile: viewProfile };
+  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, week: viewWeek, shop: viewShop, course: viewCourse, review: viewReview, settings: viewSettings, profile: viewProfile };
   if (!views[page]) { location.replace('#/today'); return; }
   if (page !== 'add') ui.query = '';
   views[page](arg);

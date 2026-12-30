@@ -8,7 +8,7 @@ const DB = 'eiyo-note';
 const LISTS = ['records', 'recipes', 'products'];
 export const MEALS = [['breakfast', '朝'], ['lunch', '昼'], ['dinner', '夕'], ['snack', '間食']];
 export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null, course: 'health' });
-export const state = { profile: null, settings: defaultSettings(), records: [], recipes: [], products: [], plan: null, shop: null };
+export const state = { profile: null, settings: defaultSettings(), records: [], recipes: [], products: [], plan: null, week: null, shop: null };
 
 let db;
 const done = (tx) => new Promise((ok, ng) => {
@@ -30,12 +30,12 @@ export async function open() {
 
 export async function reload() {
   const tx = db.transaction([...LISTS, 'kv']);
-  const [records, recipes, products, profile, settings, plan, shop] = await Promise.all([
+  const [records, recipes, products, profile, settings, plan, week, shop] = await Promise.all([
     ...LISTS.map((s) => req(tx.objectStore(s).getAll())),
     req(tx.objectStore('kv').get('profile')), req(tx.objectStore('kv').get('settings')),
-    req(tx.objectStore('kv').get('plan')), req(tx.objectStore('kv').get('shop')),
+    req(tx.objectStore('kv').get('plan')), req(tx.objectStore('kv').get('week')), req(tx.objectStore('kv').get('shop')),
   ]);
-  Object.assign(state, { records, recipes, products, plan: plan ?? null, shop: shop ?? null, profile: profile ?? null, settings: { ...defaultSettings(), ...settings } });
+  Object.assign(state, { records, recipes, products, plan: plan ?? null, week: week ?? null, shop: shop ?? null, profile: profile ?? null, settings: { ...defaultSettings(), ...settings } });
   state.records.sort((a, b) => a.at - b.at);
 }
 

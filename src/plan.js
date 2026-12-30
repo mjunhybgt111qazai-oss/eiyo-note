@@ -2,6 +2,7 @@
 import { FOODS, FOOD_BY_ID, STANDARD_RECIPES, isExcluded, recipeExcluded } from './catalog.js';
 import { FOOD_KEYS, KEYS } from './nutrients.js';
 import { recipePerServing, scale, sum, toGrams } from './nutrition.js';
+import { buyIdOf } from './shopping.js';
 import { gt, judge, lt } from './status.js';
 
 export const PLAN_MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -30,7 +31,8 @@ function kindOf(id) {
 }
 function describe(x) {
   const nv = nutritionOf(x);
-  const out = { ...x, nv, vec: FOOD_KEYS.map((k) => nv.v[k]), leads: [`${x.kind}:${x.id}`] };
+  const buys = [...new Set((x.kind === 'recipe' ? OF.recipe(x).items.map(([id]) => id) : [x.id]).map(buyIdOf).filter(Boolean))];
+  const out = { ...x, nv, buys, vec: FOOD_KEYS.map((k) => nv.v[k]), leads: [`${x.kind}:${x.id}`] };
   if (x.kind === 'recipe') {
     const r = OF.recipe(x);
     const ids = r.items.map(([id]) => id);
@@ -75,6 +77,8 @@ const SHAPES = {
   snack: [['sweet'], ['sweet', 'light'], ['sweet', 'light']],
 };
 
+// 材料を1つ増やす重み。1項目が目安から外れる重み（0.3〜）より十分小さくし、栄養を優先する
+const NEW_BUY = 0.07;
 const ix = Object.fromEntries(FOOD_KEYS.map((k, i) => [k, i]));
 /** 必要量からの外れ具合。0なら、すべての項目が目安の範囲に入っている。 */
 function shortfall(t, req) {
@@ -116,9 +120,10 @@ function repeats(items, avoid) {
  * 1日分の献立を作る。戻り値 { meals: { breakfast: [{ kind, id, amount, unit }], ... } }。作れないときは null。
  * maxMinutes: 1品の所要時間の上限（分）。null なら上限なし
  * snackMax: 間食のお菓子1つの上限（kcal）
+ * stock: 続けて何日分か作るとき、ほかの日に買う材料の番号（Set）。渡すと、新しく買う材料が増えにくい品を選ぶ
  * keep: 変えずに残す食事 / avoid: なるべく避けたい品の番号 / rng: 0以上1未満の乱数
  */
-export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, avoid = [], rng = Math.random }) {
+export function makePlan({ req, excl, maxMinutes = null, snackMax, stock = null, keep = {}, avoid = [], rng = Math.random }) {
   const pools = planPools(excl, req.energy.target, maxMinutes, {
     // たんぱく質が多く必要な人（筋トレコースなど）も、主菜を1.5人前まで選べるようにする
     snackMax, bigMain: req.energy.target > 2800 || (req.protein.target * 4) / req.energy.target > 0.16,
@@ -137,7 +142,8 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
   const score = (day) => {
     const items = PLAN_MEALS.flatMap((m) => day[m]);
     const t = FOOD_KEYS.map((_, i) => items.reduce((s, x) => s + x.vec[i], 0));
-    return shortfall(t, req) + repeats(items, avoidSet);
+    const extra = stock ? new Set(items.flatMap((x) => x.buys).filter((id) => !stock.has(id))).size : 0;
+    return shortfall(t, req) + repeats(items, avoidSet) + extra * NEW_BUY;
   };
   let best = null;
   for (let round = 0; round < 6 && !(best?.p < 1e-9); round++) {
@@ -158,6 +164,15 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
   }
   return { meals: Object.fromEntries(PLAN_MEALS.map((m) => [m, best.day[m].map(({ kind, id, amount, unit }) => ({ kind, id, amount, unit }))])) };
 }
+
+/**
+ * 続けて何日分か作るときに避ける品。料理はその期間ずっと、単品（果物・ヨーグルトなど）は前後の日だけ避ける。
+ * others: [{ gap: 何日離れているか, meals }]
+ */
+export const avoidFor = (others) => others.flatMap(({ gap, meals }) => PLAN_MEALS.flatMap((m) => meals[m]).filter((x) => x.kind === 'recipe' || gap <= 1).map((x) => x.id));
+
+/** 献立で買う材料の番号。 */
+export const stockOf = (list) => new Set(list.flatMap((meals) => PLAN_MEALS.flatMap((m) => meals[m]).flatMap((x) => describe(x).buys)));
 
 export const planTotal = (meals) => sum(PLAN_MEALS.flatMap((m) => meals[m].map(nutritionOf)));
 /** 目安の範囲から外れている項目。 */
