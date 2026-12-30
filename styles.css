@@ -222,3 +222,11 @@ textarea { padding: 10px 12px; line-height: 1.6; resize: vertical; }
 .courses li > p { font-size: 14px; } .courses dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; } .courses dl div { background: var(--accent-soft); border-radius: 10px; padding: 7px 12px; } .courses dt { font-size: 12px; } .courses dd { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .heightform { display: grid; grid-template-columns: 1fr 96px; gap: 0 10px; align-items: end; margin-bottom: 12px; } .heightform .field { margin: 0; } .heightform .primary { min-height: 48px; margin: 0; } .heightform p { grid-column: 1 / -1; }
 .plancourse { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 600; margin-bottom: 6px; } .plancourse .mini { display: grid; place-items: center; padding: 0; }
+
+/* 買い物リスト */
+.shoplink { margin: 14px 0 0; }
+.shop .row-main { flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; cursor: pointer; }
+.shop [type=checkbox] { margin: 0; width: 22px; height: 22px; }
+.shop-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.shop-num { flex: none; text-align: right; font-variant-numeric: tabular-nums; } .shop-num b { display: block; font-size: 15px; } .shop-num small { font-size: 13px; color: var(--sub); }
+.shop .row-main:has(:checked) :is(.row-name, b) { text-decoration: line-through; color: var(--sub); font-weight: 400; }
