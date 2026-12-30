@@ -173,7 +173,9 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
 
 // 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、買う種類の少なさ、料理の重なり、肉や魚の偏りも見る
 const WEEK = { short: 36, buy: 3, again: { main: 2.5, side: 0.5 }, next: 0.5, food: 0.15, avoid: 3, meat: 3, moves: 90000, hot: 0.8, cold: 0.03 };
-const often = (n) => WEEK.meat * Math.max(0, n - 3) ** 2; // 同じ肉や魚は週3品まで。こえるほど強く避ける
+// 同じ肉や魚は週3品まで。こえるほど強く避ける。さば缶は栄養の面で選ばれやすいので、1品目から避けて週1品くらいにする
+const MEAT_FREE = { '10164': 0 };
+const often = (id, n) => WEEK.meat * Math.max(0, n - (MEAT_FREE[id] ?? 3)) ** 2;
 function agains(x, n) {
   if (x.kind !== 'recipe') return x.id.startsWith('01') || n < 4 ? 0 : WEEK.food * (n - 3) ** 2; // 単品は週3回までは気にしない
   return n < 2 ? 0 : WEEK.again[/^(main|dish)/.test(x.role) ? 'main' : 'side'] * (n - 1) ** 2; // 3回、4回と続くほど強く避ける
@@ -211,7 +213,7 @@ export function makeWeek({ days, excl, maxMinutes = null, snackMax, rng = Math.r
     let p = 0;
     for (const x of items) {
       for (const id of x.buys) { const was = count(buys, id, n); if (was + (n < 0 ? n : 0) === 0) p += n * WEEK.buy; }
-      for (const id of x.meat ?? []) { const was = count(meats, id, n); p += often(was + n) - often(was); }
+      for (const id of x.meat ?? []) { const was = count(meats, id, n); p += often(id, was + n) - often(id, was); }
       const was = count(dishes, x.id, n);
       p += agains(x, was + n) - agains(x, was);
     }
