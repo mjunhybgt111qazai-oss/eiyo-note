@@ -13,6 +13,7 @@ import { radar, radarLegend, shortName } from './radar.js';
 import { okCount, richFoods, totalsByDate, weeklyShortages } from './review.js';
 import { buildIndex, search } from './search.js';
 import { MEALS, exportData, open, parseImport, put, remove, replaceAll, saveKv, state } from './store.js';
+import { CameraError, DOWNLOAD, judgePhoto, loadPhoto, readLabel } from './camera.js';
 import { amountText, compute, editRecord, history, makeRecord, newId, refKey, resolve } from './records.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -313,6 +314,7 @@ function viewAdd(meal) {
     ${buddy('eat', `${dateLabel(ui.date)}に食べたものを選んでね。`)}
     <div class="seg wide" role="group" aria-label="食事の区分">${MEALS.map(([k, l]) => html`<button type="button" data-act="meal" data-meal="${k}" aria-pressed="${k === ui.meal}">${l}</button>`)}</div>
     <input type="search" id="q" value="${ui.query}" placeholder="食材・献立の名前で探す" aria-label="食材・献立の名前で探す" autocomplete="off" enterkeyhint="search">
+    <div class="pair cam"><button type="button" class="secondary" data-act="camera" data-kind="photo">料理を撮る</button><button type="button" class="secondary" data-act="camera" data-kind="label">栄養成分表示を撮る</button></div>
     <button type="button" class="link" data-act="new-product">見つからない市販品を手入力する</button>
     <section class="block" id="results">${addResults()}</section>`;
 }
@@ -394,16 +396,126 @@ const refreshResults = () => { const el = $('#results'); if (el) el.innerHTML = 
 const parseRef = (el) => el.dataset.ref.split(/:(.*)/s);
 const mealByClock = () => { const h = new Date().getHours(); return h < 4 ? 'snack' : h < 10 ? 'breakfast' : h < 15 ? 'lunch' : h < 17 ? 'snack' : 'dinner'; };
 
-function productSheet(product) {
+// ---- カメラ ----
+const doubt = ({ values, check }, key) => (values[key] === undefined ? (['energy', 'protein', 'fat', 'carb', 'salt'].includes(key) ? '読めず' : '') : check.includes(key) ? '要確認' : '');
+const scanNote = ({ basis, check }) => html`
+  <p class="note">読み取りは間違うことがあります。<b>パッケージの数字と見比べて</b>、違うところを直してください。${check.length > 0 && '「要確認」は、とくに読み違いの可能性がある項目です。'}「読めず」の項目と商品名は、手で入れてください。</p>
+  <p class="lead">${basis ? `表示の単位: ${basis.text}` : '何グラム・何個あたりの表示かは読み取れませんでした。'}</p>
+  ${basis?.grams && !basis.portion ? html`<label class="field short"><span>1食に食べる重さ（g）</span><input name="serving" inputmode="decimal" value="${basis.grams}"></label><p class="fine">重さを変えると、下の値も計算し直します。</p>`
+    : html`<p class="fine">下の値を「1食」として保存します。2個食べたときなどは、次の画面で量を変えられます。</p>`}`;
+const CAMERA = {
+  photo: { title: '料理を撮る', lead: '料理を1品ずつ、真ん中に大きく撮ってください。似ている料理の候補を出します。', limit: '候補は外れることがあり、量は写真からわかりません。選んだあとで、量を合わせてください。' },
+  label: { title: '栄養成分表示を撮る', lead: 'パッケージの栄養成分表示を、明るい場所で正面から大きく撮ってください。', limit: '読み取った数字は、保存する前に確認できます。' },
+};
+let scanning = null; // 解析中に閉じたら、そこでやめる
+sheet.addEventListener('close', () => scanning?.abort());
+function cameraSheet(kind, error) {
+  scanning?.abort();
+  const t = CAMERA[kind];
+  const input = (label, cls, capture) => html`<label class="${cls} file"><input type="file" accept="image/*" ${capture && 'capture=environment'}><span>${label}</span></label>`;
+  openSheet(html`<h2>${t.title}</h2><p class="lead">${t.lead}</p>${error && html`<p class="error" role="alert">${error}</p>`}
+    ${input('カメラで撮る', 'primary', true)}${input('写真から選ぶ', 'secondary', false)}
+    <p class="fine">写真はこの端末の中だけで解析し、外部に送らず、保存もしません。${t.limit}</p>
+    <p class="fine">初めて使うときだけ、解析用のデータ（約${DOWNLOAD[kind]}MB）をダウンロードします。Wi-Fiでの利用がおすすめです。</p>
+    <button type="button" class="link" data-act="close">閉じる</button>`);
+  sheet.querySelectorAll('input[type=file]').forEach((el) => { el.onchange = () => el.files[0] && scan(kind, el.files[0]); });
+}
+async function scan(kind, file) {
+  const run = scanning = new AbortController();
+  try {
+    const photo = await loadPhoto(file);
+    if (run.signal.aborted) return;
+    if (kind === 'label') return cropSheet(photo, run);
+    const wait = waitSheet('料理を調べています');
+    const found = await judgePhoto(photo, { onProgress: wait, signal: run.signal });
+    if (!run.signal.aborted) foundSheet(found);
+  } catch (e) { scanFailed(kind, e, run); }
+}
+function scanFailed(kind, e, run) {
+  if (run.signal.aborted || e.name === 'AbortError') return;
+  if (!(e instanceof CameraError)) console.error(e);
+  cameraSheet(kind, e instanceof CameraError ? e.message : '解析できませんでした。もう一度お試しください。');
+}
+function waitSheet(title) {
+  openSheet(html`<h2>${title}</h2><p class="lead" id="wait" role="status">準備しています…</p><progress id="bar" max="1"></progress>
+    <button type="button" class="link" data-act="close">やめる</button>`);
+  return (step, p) => {
+    const el = $('#wait');
+    if (!el) return;
+    const text = step === 'read' ? '文字を読み取っています…' : p < 1 ? '解析用のデータを読み込んでいます…' : '写真を見ています…';
+    if (el.textContent !== text) el.textContent = text;
+    if (step === 'load' && p >= 1) $('#bar').removeAttribute('value'); else $('#bar').value = p;
+  };
+}
+/** 読み取る範囲を指で囲む。囲まなければ写真全体を読む。 */
+function cropSheet(photo, run) {
+  openSheet(html`<h2>表示の部分を囲む</h2><p class="lead">栄養成分表示だけを、指でななめになぞって囲んでください。</p>
+    <canvas id="crop" aria-label="撮った写真。囲まないときは全体を読み取ります"></canvas>
+    <button type="button" class="primary" id="read">全体を読み取る</button><button type="button" class="link" data-act="camera" data-kind="label">撮り直す</button>`);
+  const c = $('#crop'), g = c.getContext('2d'), s = Math.min(1, 1000 / Math.max(photo.width, photo.height));
+  c.width = Math.round(photo.width * s); c.height = Math.round(photo.height * s);
+  let box = null, from = null;
+  const draw = () => {
+    g.drawImage(photo, 0, 0, c.width, c.height);
+    if (!box) return;
+    g.fillStyle = 'rgba(0,0,0,.5)';
+    g.fillRect(0, 0, c.width, box.y); g.fillRect(0, box.y + box.h, c.width, c.height); g.fillRect(0, box.y, box.x, box.h); g.fillRect(box.x + box.w, box.y, c.width, box.h);
+    g.strokeStyle = '#fff'; g.lineWidth = Math.max(2, c.width / 200); g.strokeRect(box.x, box.y, box.w, box.h);
+  };
+  const point = (e) => { const r = c.getBoundingClientRect(); return [Math.max(0, Math.min(c.width, ((e.clientX - r.left) * c.width) / r.width)), Math.max(0, Math.min(c.height, ((e.clientY - r.top) * c.height) / r.height))]; };
+  c.onpointerdown = (e) => { from = point(e); c.setPointerCapture(e.pointerId); };
+  c.onpointermove = (e) => {
+    if (!from) return;
+    const [x, y] = point(e);
+    box = { x: Math.min(x, from[0]), y: Math.min(y, from[1]), w: Math.abs(x - from[0]), h: Math.abs(y - from[1]) };
+    draw();
+  };
+  c.onpointerup = c.onpointercancel = () => {
+    from = null;
+    if (box && (box.w < c.width * 0.08 || box.h < c.height * 0.03)) box = null; // 触れただけのときは全体に戻す
+    draw();
+    $('#read').textContent = box ? '囲んだところを読み取る' : '全体を読み取る';
+  };
+  draw();
+  $('#read').onclick = async () => {
+    const area = box ? { x: box.x / s, y: box.y / s, w: box.w / s, h: box.h / s } : { x: 0, y: 0, w: photo.width, h: photo.height };
+    try {
+      const r = await readLabel(photo, area, { onProgress: waitSheet('栄養成分表示を読み取っています'), signal: run.signal });
+      if (run.signal.aborted) return;
+      if (!Object.keys(r.values).length) throw new CameraError('数字を読み取れませんでした。表示を大きく、影が入らないように撮り直すか、囲む範囲を変えてお試しください。');
+      productSheet(null, r);
+    } catch (e) { scanFailed('label', e, run); }
+  };
+}
+function foundSheet({ refs, food }) {
+  const rows = refs.map((k) => resolve(...k.split(/:(.*)/s))).filter(Boolean);
+  openSheet(html`<h2>${food ? '近い料理はどれですか？' : '料理を見つけられませんでした'}</h2>
+    <p class="lead">${food ? '写真に近い順です。選ぶと、量を決めて記録できます。' : '料理が写っていないかもしれません。いちばん近いものを出しています。'}</p>
+    <ul class="rows">${rows.map((t) => html`<li class="row"><button type="button" class="row-main" data-act="pick" data-ref="${refKey(t.kind, t.id)}"><span class="row-name">${t.name}</span><span class="row-sub">${amountText(t.amount, t.unit)}・${fmt('energy', compute(t, t.amount, t.unit).v.energy)} kcal</span></button></li>`)}</ul>
+    <button type="button" class="secondary" data-act="camera-name">この中にない（名前で探す）</button>
+    <button type="button" class="link" data-act="camera" data-kind="photo">撮り直す</button><button type="button" class="link" data-act="close">閉じる</button>`);
+}
+
+function productSheet(product, scan) {
   openSheet(html`<form data-form="product" novalidate>
-    <h2>${product ? '市販品を編集' : '市販品を手入力'}</h2>
-    <p class="lead">パッケージの「1食あたり」の値を入れてください。書いていない項目は空欄のままにします（0とは区別します）。</p>
+    <h2>${product ? '市販品を編集' : scan ? '読み取った内容を確認' : '市販品を手入力'}</h2>
+    ${scan ? scanNote(scan) : html`<p class="lead">パッケージの「1食あたり」の値を入れてください。書いていない項目は空欄のままにします（0とは区別します）。</p>`}
     <label class="field"><span>商品名</span><input name="name" maxlength="80" value="${product?.name ?? ''}" required></label>
-    <div class="grid">${NUTRIENTS.map((n) => html`<label class="field"><span>${n.label}（${n.unit}）</span><input name="${n.key}" inputmode="decimal" value="${product?.values[n.key] ?? ''}"></label>`)}</div>
+    <div class="grid">${NUTRIENTS.map((n) => html`<label class="field ${scan && doubt(scan, n.key) && 'doubt'}"><span>${n.label}（${n.unit}）${scan && html`<em>${doubt(scan, n.key)}</em>`}</span><input name="${n.key}" inputmode="decimal" value="${product?.values[n.key] ?? scan?.values[n.key] ?? ''}"></label>`)}</div>
     <p class="error" id="err" role="alert"></p><button class="primary">${product ? '変更を保存' : '保存して量を選ぶ'}</button>
     ${product && html`<button type="button" class="danger" data-act="del-product" data-id="${product.id}">この市販品を削除</button>`}
     <button type="button" class="link" data-act="close">閉じる</button></form>`);
   const form = $('form', sheet);
+  if (form.serving) {
+    // 100gあたりの表示は、食べる重さに直す。手で直した項目は、直した値から計算する
+    let last = scan.basis.grams;
+    form.serving.onchange = () => {
+      const g = parseNum(form.serving.value);
+      if (!(g > 0) || g > 5000) { form.serving.value = last; return; }
+      for (const n of NUTRIENTS) { const v = parseNum(form.elements[n.key].value); if (v >= 0) form.elements[n.key].value = Number(((v * g) / last).toFixed(3)); }
+      last = g;
+    };
+  }
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     const name = form.elements.name.value.trim();
@@ -988,6 +1100,8 @@ const actions = {
   },
   close: closeSheet,
   'new-product': () => productSheet(null),
+  camera: (el) => cameraSheet(el.dataset.kind),
+  'camera-name': () => { closeSheet(); $('#q')?.focus(); },
   'edit-product': (el) => productSheet(state.products.find((p) => p.id === el.dataset.id)),
   'del-product': async (el) => {
     const p = state.products.find((x) => x.id === el.dataset.id);
