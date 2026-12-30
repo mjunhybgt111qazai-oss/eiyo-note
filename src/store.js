@@ -2,11 +2,12 @@
 import { KEYS, FOOD_KEYS } from './nutrients.js';
 import { FOOD_BY_ID, ALLERGENS } from './catalog.js';
 import { toGrams } from './nutrition.js';
+import { COURSES } from './course.js';
 
 const DB = 'eiyo-note';
 const LISTS = ['records', 'recipes', 'products'];
 export const MEALS = [['breakfast', '朝'], ['lunch', '昼'], ['dinner', '夕'], ['snack', '間食']];
-export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null });
+export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null, course: 'health' });
 export const state = { profile: null, settings: defaultSettings(), records: [], recipes: [], products: [], plan: null };
 
 let db;
@@ -109,7 +110,8 @@ export function parseImport(text) {
     const p = d.profile;
     if (!Number.isInteger(p.birthYear) || !(p.birthMonth >= 1 && p.birthMonth <= 12) || !['male', 'female'].includes(p.sex)
       || !(p.weight >= 20 && p.weight <= 300) || !['low', 'normal', 'high'].includes(p.activity)) bad('プロフィールが正しくありません');
-    profile = { ...pick(p, ['birthYear', 'birthMonth', 'sex', 'weight', 'activity']), menstruating: !!p.menstruating };
+    if (p.height != null && !(p.height >= 100 && p.height <= 250)) bad('プロフィールの身長が正しくありません');
+    profile = { ...pick(p, ['birthYear', 'birthMonth', 'sex', 'weight', 'activity']), menstruating: !!p.menstruating, ...(p.height != null && { height: p.height }) };
   }
   const s = d.settings ?? {};
   const settings = defaultSettings();
@@ -126,6 +128,7 @@ export function parseImport(text) {
   settings.exclude.foods = (s.exclude?.foods ?? []).filter((id) => FOOD_BY_ID.has(id));
   settings.exclude.allergens = (s.exclude?.allergens ?? []).filter((a) => ALLERGENS[a]);
   settings.planMax = [10, 15, 20, 30, 45].includes(s.planMax) ? s.planMax : null;
+  settings.course = Object.hasOwn(COURSES, s.course ?? '') ? s.course : 'health';
   settings.favorites = (s.favorites ?? []).filter((x) => isStr(x));
   return { profile, settings, records, recipes, products };
 }

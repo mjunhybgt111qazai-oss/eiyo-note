@@ -4,8 +4,9 @@ import { FOODS, FOOD_BY_ID, STANDARD_RECIPES, ROLES, GROUPS, ALLERGENS, candidat
 import { averageOfDays, recipePerServing, sum } from './nutrition.js';
 import { ageOn, bandIndex, canChooseHigh, canMenstruate, requirements } from './requirements.js';
 import { judge, goalOf } from './status.js';
+import { COURSES, courseState } from './course.js';
 import { recommend } from './recommend.js';
-import { PLAN_MEALS, makePlan, planMisses, planTotal } from './plan.js';
+import { DIET_SNACK_MAX, PLAN_MEALS, makePlan, planMisses, planTotal } from './plan.js';
 import { buddy } from './mascot.js';
 import { radar, radarLegend, shortName } from './radar.js';
 import { okCount, richFoods, totalsByDate, weeklyShortages } from './review.js';
@@ -31,10 +32,10 @@ const mealName = (m) => MEALS.find(([k]) => k === m)[1];
 // ---- 画面の状態 ----
 const ui = { date: today(), mode: 'day', query: '', draft: null, dirty: false };
 let lastToday = today();
-const reqFor = (date) => {
-  const p = state.profile;
-  return requirements({ ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, date)) }, state.settings.overrides);
-};
+const person = (date) => { const p = state.profile; return { ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, date)), course: state.settings.course }; };
+const reqFor = (date) => requirements(person(date), state.settings.overrides);
+/** いまのコース。選んだコースが使えないときは健康管理になり、reason に理由が入る。 */
+const courseNow = (course = state.settings.course) => { const p = person(today()); return courseState({ ...p, course }, bandIndex(p.age)); };
 const recordsOn = (date) => state.records.filter((r) => r.date === date);
 
 let toastTimer;
@@ -145,6 +146,62 @@ function dayTalk(nv, req, { empty, isToday }) {
   return buddy('hello', isToday ? `${short.length > 6 ? '記録できたね。このあとの食事で' : 'いい調子。あとは'}${names}がとれるといいね。` : `この日は${names}が少なめだったみたい。`);
 }
 
+// ---- コース ----
+/** 今日の画面に出す、コースの進み具合。 */
+function courseCard(recs, req) {
+  const c = courseNow();
+  const nv = sum(recs.map((r) => r.nv));
+  const head = html`<div class="head"><h2>${COURSES[c.course].name}コース</h2><a class="mini" href="#/course">コースを変える</a></div>`;
+  const bar = (key, goal) => html`<div class="wk-bar course-bar" aria-hidden="true"><i style="width:${Math.min(100, (nv.v[key] / goal) * 100).toFixed(0)}%"></i></div>`;
+  if (c.course === 'health') return html`<section class="block course">${head}${c.reason && html`<p class="note">${reasonText(c)}</p>`}</section>`;
+  const { target, max } = req.energy;
+  const e = nv.v.energy;
+  const p = nv.v.protein;
+  const left = Math.round(target) - Math.round(e);
+  return html`<section class="block course">${head}
+    <div class="cgoal"><span>カロリー</span><b>${fmt('energy', e)}<small> / ${fmt('energy', target)}</small></b><em>${left > 0 ? `あと ${left.toLocaleString('ja-JP')} kcal` : e > max ? '目安を超えました' : '目標に届きました'}</em></div>${bar('energy', target)}
+    <div class="cgoal"><span>たんぱく質</span><b>${fmt('protein', p)}<small> / ${fmt('protein', req.protein.target)} g</small></b><em>${judge('protein', req.protein, nv).level === 'ok' ? '達成' : diffText('protein', req.protein, nv, judge('protein', req.protein, nv))}</em></div>${bar('protein', req.protein.target)}
+    <ul class="bymeal" aria-label="食事ごとのたんぱく質">${MEALS.map(([k, l]) => html`<li><span>${l}</span><b>${fmt('protein', sum(recs.filter((r) => r.meal === k).map((r) => r.nv)).v.protein)}g</b></li>`)}</ul>
+    <p class="fine">${c.course === 'diet' ? '食べる量を目標よりさらに減らす必要はありません。' : 'たんぱく質は1食にまとめず、朝・昼・夕に分けてとるのがおすすめです。'}体重が変わったら<a href="#/profile">プロフィール</a>を直すと、目標も変わります。</p></section>`;
+}
+const reasonText = (c) => (c.reason === 'thin'
+  ? `いまの体格（BMI ${c.bmi.toFixed(1)}）は、年齢に合った目標の範囲（${c.low.toFixed(1)}〜${c.high.toFixed(1)}）の下限以下です。これ以上やせると体に負担がかかるため、ダイエットコースは使えません。`
+  : '身長が未入力のため、健康管理コースの目標で計算しています。');
+function viewCourse() {
+  const p = person(today());
+  const o = state.settings.overrides;
+  const now = courseNow();
+  const manual = ['energy', 'protein'].filter((k) => o[k] !== undefined);
+  view.innerHTML = html`<header class="topbar"><a href="#/today" class="back">‹ 戻る</a><h1>コース</h1><span></span></header>
+    ${buddy('think', '目的に合うコースを選んでね。目標とおまかせ献立が変わるよ。')}
+    ${!p.height && html`<form id="height" class="heightform" novalidate><label class="field"><span>身長（cm）</span><input name="height" inputmode="decimal" autocomplete="off"></label><button class="primary">保存</button>
+      <p class="fine">ダイエットと筋トレは、体格に合う目標を計算するために身長が必要です。</p><p class="error" id="err" role="alert"></p></form>`}
+    <ul class="courses">${Object.entries(COURSES).map(([key, c]) => {
+      const s = courseNow(key);
+      const usable = s.course === key;
+      const r = requirements({ ...p, course: key }, o);
+      const on = now.course === key;
+      return html`<li class="${on && 'on'}"><h2>${c.name}${on && html`<span class="kind">いまのコース</span>`}</h2><p>${c.lead}</p>
+        ${usable && html`<dl><div><dt>カロリー</dt><dd>${fmt('energy', r.energy.target)} kcal</dd></div><div><dt>たんぱく質</dt><dd>${fmt('protein', r.protein.target)} g</dd></div></dl>`}
+        ${key === 'diet' && usable && s.bmi <= s.high && html`<p class="fine">いまの体格（BMI ${s.bmi.toFixed(1)}）は、すでに目標の範囲（${s.low.toFixed(1)}〜${s.high.toFixed(1)}）に入っています。下限に近づくほど、減らすカロリーは小さくなります。</p>`}
+        ${key === 'muscle' && usable && s.bmi > s.high && html`<p class="fine">いまの体格（BMI ${s.bmi.toFixed(1)}）では、カロリーは増やさず、たんぱく質だけ多めにします。</p>`}
+        ${s.reason === 'thin' && html`<p class="fine">${reasonText(s)}</p>`}
+        ${!on && usable && html`<button type="button" class="secondary" data-act="course" data-course="${key}">このコースにする</button>`}</li>`;
+    })}</ul>
+    ${manual.length > 0 && html`<p class="note">${manual.map((k) => NUTRIENT[k].label).join('と')}は設定で手動にした値を使っているため、コースを変えても変わりません。自動に戻すには<a href="#/settings">設定</a>の「1日の必要量」を開いてください。</p>`}
+    <p class="fine">変わるのはカロリー・たんぱく質・脂質・炭水化物の目標です。ビタミンやカルシウムなどは、どのコースも同じです。減らす・増やす割合は、このアプリで決めた目安です。筋肉をつけるには、食事に加えて筋力トレーニングが必要です。</p>
+    <p class="note">妊娠中・授乳中の方、腎臓病・糖尿病などで治療中の方、摂食障害のある方は、ダイエット・筋トレコースを使わず、医師や管理栄養士に相談してください。</p>`;
+  const form = $('#height');
+  if (form) form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const h = parseNum(form.elements.height.value);
+    if (!(h >= 100 && h <= 250)) { $('#err').textContent = HEIGHT_ERROR; form.elements.height.focus(); return; }
+    await saveKv('profile', { ...state.profile, height: h });
+    render(true); toast('身長を保存しました');
+  });
+}
+const HEIGHT_ERROR = '身長は100〜250cmの数字で入れてください。';
+
 function recommendCard(total, req) {
   const own = state.recipes;
   const r = recommend({ candidates: candidates(own, state.settings.exclude), total, req });
@@ -183,6 +240,7 @@ function viewToday() {
     ${avg ? buddy('note', empty ? '記録がたまると、1週間の平均が見られるよ。' : `${week.days}日分の平均だよ。1日ずつより、こっちが大事。`) : dayTalk(nv, req, { empty, isToday })}
     <div class="addbar" role="group" aria-label="食事を追加">${MEALS.map(([k, l]) => html`<a href="#/add/${k}"><span aria-hidden="true">＋</span>${l}<span class="sr">を追加</span></a>`)}</div>
     ${isToday && html`<a class="planlink" href="#/plan"><b>おまかせ献立</b><span>1日分をバランスよく自動で作る</span></a>`}
+    ${isToday && courseCard(recs, req)}
     <section class="block">
       <div class="head"><h2>栄養バランス</h2>
         <div class="seg" role="group" aria-label="表示の切り替え">
@@ -393,7 +451,7 @@ function viewReview() {
         <h3 class="ate">食べたもの</h3>${MEALS.map(([k, l]) => { const list = recs.filter((r) => r.meal === k); return list.length > 0 && html`<div class="atemeal"><b>${l}</b><ul>${list.map((r) => html`<li><span>${r.name}</span><small>${amountText(r.amount, r.unit)}・${energyText(r.nv)}</small></li>`)}</ul></div>`; })}`
         : html`<p class="calm">この日の記録はありません。</p>`}</section>
     ${weekCard(true)}
-    <p class="fine">過去の日の判定も、いまのプロフィールと必要量で計算しています。</p>`;
+    <p class="fine">過去の日の判定も、いまのコース・プロフィール・必要量で計算しています。</p>`;
 }
 
 // ---- おまかせ献立 ----
@@ -407,7 +465,7 @@ async function newPlan(meal) {
   const fixed = !old ? [] : meal ? PLAN_MEALS.filter((m) => m !== meal) : done.length < PLAN_MEALS.length ? done : [];
   const keep = Object.fromEntries(fixed.map((m) => [m, old[m]]));
   const avoid = old ? PLAN_MEALS.filter((m) => !fixed.includes(m)).flatMap((m) => old[m]).map((x) => x.id) : [];
-  const made = makePlan({ req: reqFor(today()), excl: excluded(), maxMinutes: state.settings.planMax, keep, avoid });
+  const made = makePlan({ req: reqFor(today()), excl: excluded(), maxMinutes: state.settings.planMax, snackMax: courseNow().course === 'diet' ? DIET_SNACK_MAX : undefined, keep, avoid });
   if (!made) { toast('条件に合う献立を作れませんでした。所要時間の上限をのばすか、設定で除外する食材を減らしてください'); return; }
   const added = Object.fromEntries(fixed.filter((m) => done.includes(m)).map((m) => [m, state.plan.added[m]]));
   await saveKv('plan', { date: today(), meals: made.meals, added });
@@ -437,10 +495,11 @@ const limitPicker = () => html`<fieldset class="limit"><legend>1品の所要時�
 function viewPlan() {
   ui.from = '#/plan';
   const top = html`<header class="topbar"><a href="#/recipes" class="back">‹ 献立</a><h1>おまかせ献立</h1><span></span></header>`;
+  const course = html`<p class="plancourse"><span>${COURSES[courseNow().course].name}コースの目標で作ります</span><a class="mini" href="#/course">変える</a></p>`;
   const meals = planMeals();
   if (!meals) {
     view.innerHTML = html`${top}${buddy('cook', 'バランスのいい1日分を考えるよ。作る時間も決められるよ。')}<p class="lead">あなたの1日の必要量に合わせて、朝・昼・夕と間食の献立をランダムに組み合わせます。設定で除外した食材は使いません。</p>
-      ${limitPicker()}<button type="button" class="primary" data-act="plan-new">1日の献立を作る</button><p class="note plan-note">${NOTE}</p>`;
+      ${course}${limitPicker()}<button type="button" class="primary" data-act="plan-new">1日の献立を作る</button><p class="note plan-note">${NOTE}</p>`;
     return;
   }
   const req = reqFor(today());
@@ -451,7 +510,7 @@ function viewPlan() {
   view.innerHTML = html`${top}
     ${old && html`<p class="note">${dateLabel(state.plan.date)}に作った献立です。</p>`}
     ${buddy(misses.length ? 'think' : 'cook', misses.length ? `13項目のうち${13 - misses.length}項目が目安に入ったよ。${misses.map((x) => `${NUTRIENT[x.key].label}（${x.label}）`).join('、')}は届かなかったみたい。` : '13項目すべてが1日の目安に入る組み合わせだよ。')}
-    ${limitPicker()}
+    ${course}${limitPicker()}
     <button type="button" class="secondary" data-act="plan-new">${left.length === 0 || PLAN_MEALS.every((m) => !isAdded(m)) ? '別の献立にする' : '記録していない食事を作り直す'}</button>
     ${PLAN_MEALS.map((m) => html`<section class="block planmeal"><div class="head"><h2>${m === 'snack' ? mealName(m) : `${mealName(m)}食`}${meals[m].length > 0 && html`<small>${fmt('energy', sum(meals[m].map((x) => compute(resolve(x.kind, x.id), x.amount, x.unit))).v.energy)} kcal${mealMinutes(meals[m])}</small>`}</h2>
         ${!isAdded(m) && html`<button type="button" class="mini" data-act="plan-meal" data-meal="${m}" aria-label="${mealName(m)}だけ変える">ここだけ変える</button>`}</div>
@@ -601,6 +660,7 @@ function viewProfile() {
         <select name="birthMonth" aria-label="生まれた月"><option value="">月</option>${Array.from({ length: 12 }, (_, i) => i + 1).map((m) => html`<option ${m === p?.birthMonth && 'selected'} value="${m}">${m}月</option>`)}</select></div></fieldset>
       <fieldset><legend>性別（必要量の表が男女別のため）</legend>${radio('sex', [['female', '女性'], ['male', '男性']], p?.sex)}</fieldset>
       <label class="field short"><span>体重（kg）</span><input name="weight" inputmode="decimal" value="${p?.weight ?? ''}"></label>
+      <label class="field short"><span>身長（cm・なくてもよい）</span><input name="height" inputmode="decimal" value="${p?.height ?? ''}"></label><p class="fine">ダイエット・筋トレコースを使うときに必要です。</p>
       <fieldset><legend>体を動かす量</legend><div class="choices">${[['low', '低い', '座っている時間がほとんど'], ['normal', 'ふつう', '座り仕事が中心で、通勤・買い物・家事や軽い運動もする'], ['high', '高い', '立ち仕事や移動が多い、または運動の習慣がある']]
         .map(([v, l, h]) => html`<label><input type="radio" name="activity" value="${v}" ${v === p?.activity && 'checked'}><span><b>${l}</b>${h}</span></label>`)}</div><p class="fine" id="act-note"></p></fieldset>
       <label class="check" id="mens"><input type="checkbox" name="menstruating" ${p?.menstruating && 'checked'}><span>月経がある（鉄の必要量が変わります）</span></label>
@@ -629,8 +689,10 @@ function viewProfile() {
     if (age() < 18) return fail('このアプリの必要量は18歳以上の方が対象です。18歳未満の方は計算できません。', form.birthYear);
     if (!form.sex.value) return fail('性別を選んでください。', form.querySelector('[name=sex]'));
     if (!(w >= 20 && w <= 300)) return fail('体重は20〜300kgの数字で入れてください。', form.weight);
+    const h = form.elements.height.value.trim() === '' ? null : parseNum(form.elements.height.value);
+    if (h !== null && !(h >= 100 && h <= 250)) return fail(HEIGHT_ERROR, form.elements.height);
     if (!form.activity.value) return fail('体を動かす量を選んでください。', form.querySelector('[name=activity]'));
-    await saveKv('profile', { birthYear: +form.birthYear.value, birthMonth: +form.birthMonth.value, sex: form.sex.value, weight: w, activity: form.activity.value, menstruating: !$('#mens').hidden && form.menstruating.checked });
+    await saveKv('profile', { birthYear: +form.birthYear.value, birthMonth: +form.birthMonth.value, sex: form.sex.value, weight: w, ...(h !== null && { height: h }), activity: form.activity.value, menstruating: !$('#mens').hidden && form.menstruating.checked });
     go(first ? '#/today' : '#/settings');
     if (!first) toast('保存しました');
   });
@@ -641,13 +703,14 @@ function viewSettings() {
   const p = state.profile;
   const { overrides: o, exclude: ex } = state.settings;
   const req = reqFor(today());
-  const auto = requirements({ ...p, age: Math.max(18, ageOn(p.birthYear, p.birthMonth, today())) });
+  const auto = requirements(person(today()));
   view.innerHTML = html`<header class="topbar"><span></span><h1>設定</h1><span></span></header>
     ${buddy('think', '必要量や苦手な食材は、ここで変えられるよ。')}
     <p class="note">${NOTE}</p>
     <section class="block"><div class="head"><h2>プロフィール</h2><a href="#/profile">変更する</a></div>
-      <p>${ageOn(p.birthYear, p.birthMonth, today())}歳・${p.sex === 'male' ? '男性' : '女性'}・${p.weight}kg・活動量 ${{ low: '低い', normal: 'ふつう', high: '高い' }[p.activity]}${p.menstruating ? '・月経あり' : ''}</p></section>
-    <section class="block"><h2>1日の必要量</h2><p class="lead">プロフィールから自動で決まります。押すと手動で直せます。</p>
+      <p>${ageOn(p.birthYear, p.birthMonth, today())}歳・${p.sex === 'male' ? '男性' : '女性'}${p.height ? `・${p.height}cm` : ''}・${p.weight}kg・活動量 ${{ low: '低い', normal: 'ふつう', high: '高い' }[p.activity]}${p.menstruating ? '・月経あり' : ''}</p></section>
+    <section class="block"><div class="head"><h2>コース</h2><a href="#/course">変更する</a></div><p>${COURSES[courseNow().course].name}コース</p></section>
+    <section class="block"><h2>1日の必要量</h2><p class="lead">プロフィールとコースから自動で決まります。押すと手動で直せます。</p>
       <ul class="rows">${NUTRIENTS.map((n) => html`<li class="row"><button type="button" class="row-main inline" data-act="override" data-key="${n.key}"><span class="row-name">${n.label}${o[n.key] !== undefined && html`<span class="kind">手動</span>`}</span><span class="row-sub">${goalText(n.key, req[n.key])}</span></button></li>`)}</ul>
       <p class="fine">カロリーは中央の値 ${fmt('energy', auto.energy.target)} kcal の±10%を範囲としています（自動計算の場合）。</p></section>
     <section class="block"><h2>おすすめから除外する食材</h2>
@@ -663,7 +726,7 @@ function viewSettings() {
     <section class="block"><h2>出典</h2><ul class="src">
       <li>日本食品標準成分表（八訂）増補2023年から引用<br><a href="https://www.mext.go.jp/a_menu/syokuhinseibun/mext_00001.html" target="_blank" rel="noopener">文部科学省のページを開く</a></li>
       <li>「日本人の食事摂取基準（2025年版）」（厚生労働省）を加工して作成<br><a href="https://www.mhlw.go.jp/stf/newpage_44138.html" target="_blank" rel="noopener">https://www.mhlw.go.jp/stf/newpage_44138.html</a></li></ul>
-      <p class="fine">「1個」「大さじ1」などの重さ、1回に食べる量、定番の献立の分量・作り方・所要時間は、このアプリで決めた目安です。</p></section>`;
+      <p class="fine">「1個」「大さじ1」などの重さ、1回に食べる量、定番の献立の分量・作り方・所要時間、コースで増減するカロリーの割合は、このアプリで決めた目安です。</p></section>`;
   const foodIndex = buildIndex(FOODS.filter((f) => !ex.foods.includes(f.id)));
   $('#xq').oninput = (e) => {
     $('#xsug').innerHTML = search(foodIndex, e.target.value, 12).map((f) => html`<li class="row"><button type="button" class="row-main" data-act="exclude" data-id="${f.id}"><span class="row-name">${f.name}</span><span class="row-sub">除外する</span></button></li>`).join('');
@@ -671,11 +734,9 @@ function viewSettings() {
 }
 function overrideSheet(key) {
   const n = NUTRIENT[key];
-  const p = state.profile;
   const cur = state.settings.overrides;
-  const age = Math.max(18, ageOn(p.birthYear, p.birthMonth, today()));
   const { [key]: mine, ...others } = cur;
-  const auto = requirements({ ...p, age }, others)[key];
+  const auto = requirements(person(today()), others)[key];
   const now = reqFor(today())[key];
   const both = key === 'fat' || key === 'carb';
   const show = (v) => Number(v.toFixed(n.digits));
@@ -791,6 +852,14 @@ const actions = {
     if (state.plan && PLAN_MEALS.some((m) => !isAdded(m))) await newPlan();
     render(true);
   },
+  course: async (el) => {
+    const before = courseNow().course;
+    await saveKv('settings', { ...state.settings, course: el.dataset.course });
+    // 作ってある献立は、記録していない食事を新しい目標で組み直す
+    if (before !== courseNow().course && state.plan && PLAN_MEALS.some((m) => !isAdded(m))) await newPlan();
+    render();
+    toast(`${COURSES[el.dataset.course].name}コースにしました`);
+  },
   'radar-pick': (el) => {
     const box = el.closest('.radarbox');
     const { nv, req, dish } = charts.get(box.dataset.chart);
@@ -844,9 +913,9 @@ function render(keepScroll = false) {
   const [, name = 'today', arg] = location.hash.split('/');
   const page = state.profile ? name : 'profile';
   $('#tabs').hidden = !state.profile;
-  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', review: 'review', settings: 'settings', profile: 'settings' }[page];
+  const tab = { today: 'today', add: 'today', recipes: 'recipes', recipe: 'recipes', plan: 'recipes', course: 'today', review: 'review', settings: 'settings', profile: 'settings' }[page];
   document.querySelectorAll('#tabs a').forEach((a) => (a.hash === `#/${tab}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
-  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, review: viewReview, settings: viewSettings, profile: viewProfile };
+  const views = { today: viewToday, add: viewAdd, recipes: viewRecipes, recipe: viewRecipe, plan: viewPlan, course: viewCourse, review: viewReview, settings: viewSettings, profile: viewProfile };
   if (!views[page]) { location.replace('#/today'); return; }
   if (page !== 'add') ui.query = '';
   views[page](arg);
