@@ -172,7 +172,7 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
 }
 
 // 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、買う種類の少なさ、料理の重なり、肉や魚の偏りも見る
-const WEEK = { short: 36, buy: 3, again: { main: 2.5, side: 0.5 }, next: 0.5, food: 0.15, avoid: 3, meat: 1.5, moves: 90000, hot: 0.8, cold: 0.03 };
+const WEEK = { short: 36, buy: 3, again: { main: 2.5, side: 0.5 }, next: 0.5, food: 0.15, avoid: 3, meat: 3, moves: 90000, hot: 0.8, cold: 0.03 };
 const often = (n) => WEEK.meat * Math.max(0, n - 3) ** 2; // 同じ肉や魚は週3品まで。こえるほど強く避ける
 function agains(x, n) {
   if (x.kind !== 'recipe') return x.id.startsWith('01') || n < 4 ? 0 : WEEK.food * (n - 3) ** 2; // 単品は週3回までは気にしない
