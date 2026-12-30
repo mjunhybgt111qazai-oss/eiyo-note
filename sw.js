@@ -1,5 +1,5 @@
 // tools/build-sw.mjs が生成。直接編集しない。
-const CACHE = 'eiyo-note-c43a27a2c9c1';
+const CACHE = 'eiyo-note-764de63e99d3';
 const FILES = [
   "./",
   "data/dri.js",
