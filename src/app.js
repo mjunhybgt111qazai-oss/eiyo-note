@@ -914,6 +914,8 @@ const actions = {
   allergen: (el) => saveExclude({ allergens: toggle(state.settings.exclude.allergens, el.dataset.a) }),
   exclude: (el) => saveExclude({ foods: [...state.settings.exclude.foods, el.dataset.id] }),
   unexclude: (el) => saveExclude({ foods: state.settings.exclude.foods.filter((x) => x !== el.dataset.id) }),
+  'update-now': () => { if (leaveOk()) location.reload(); },
+  'update-close': () => { $('#update').innerHTML = ''; },
   export: exportFile,
   import: importFile,
 };
@@ -978,7 +980,8 @@ open().then(() => {
 if ('serviceWorker' in navigator) {
   const updating = !!navigator.serviceWorker.controller; // 初めて開いたときは知らせない
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (updating) toast('アプリが新しくなりました', { label: '更新', run: () => { if (leaveOk()) location.reload(); } });
+    // 見落とさないよう、「更新」か「閉じる」を押すまで残す
+    if (updating) $('#update').innerHTML = html`<span>アプリが新しくなりました</span><button type="button" class="now" data-act="update-now">更新</button><button type="button" data-act="update-close">閉じる</button>`;
   });
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn('オフライン対応を準備できませんでした', e));
 }
