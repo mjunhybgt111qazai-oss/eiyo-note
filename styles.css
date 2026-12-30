@@ -139,6 +139,11 @@ form { display: block; }
 
 #toast { position: fixed; left: 50%; bottom: calc(68px + env(safe-area-inset-bottom)); translate: -50% 20px; width: max-content; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 10px 16px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 9; }
 #toast.show { opacity: 1; translate: -50% 0; pointer-events: auto; } #toast button { font-weight: 700; text-decoration: underline; white-space: nowrap; min-height: 32px; }
+/* 新しい版のお知らせ。押すまで残るので、ほかのお知らせはこの上に出す */
+#update:not(:empty) { position: fixed; left: 50%; bottom: calc(68px + env(safe-area-inset-bottom)); translate: -50% 0; width: max-content; max-width: calc(100vw - 32px); display: flex; align-items: center; gap: 4px; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 4px 6px 4px 16px; font-size: 14px; z-index: 8; }
+#update button { min-height: 44px; padding: 0 10px; white-space: nowrap; } #update .now { font-weight: 700; text-decoration: underline; }
+#update:not(:empty) ~ #toast { bottom: calc(128px + env(safe-area-inset-bottom)); }
+body:has(#update:not(:empty)) #view { padding-bottom: calc(156px + env(safe-area-inset-bottom)); }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 h2 small { font-weight: 400; font-size: 13px; color: var(--sub); margin-left: 8px; }
 .planlink { display: flex; flex-direction: column; justify-content: center; min-height: 60px; padding: 8px 14px; margin: 4px 0 20px; background: var(--accent-soft); border-radius: 10px; text-decoration: none; }
