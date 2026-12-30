@@ -36,6 +36,7 @@ function describe(x) {
   if (x.kind === 'recipe') {
     const r = OF.recipe(x);
     out.role = r.role;
+    out.meat = [...new Set(r.items.map(([id]) => id).filter((id) => /^1[01]/.test(id) && id !== '10092').map(buyIdOf).filter(Boolean))]; // 肉・魚（削り節は除く）
     const ids = r.items.map(([id]) => id);
     const lead = ids.find((id) => id.slice(0, 2) !== '01' && id.slice(0, 2) !== '17');
     if (lead) out.leads.push(FOOD_BY_ID.get(lead).name.replace(/（.*/, ''));
@@ -170,8 +171,9 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, av
   return { meals: plain(best.day) };
 }
 
-// 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、次に買う種類、料理の重なりの順に見る
-const WEEK = { short: 10, buy: 1.3, again: { main: 1.2, side: 0.4 }, next: 0.5, food: 0.15, avoid: 1.5, moves: 90000, hot: 0.8, cold: 0.03 };
+// 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、買う種類の少なさ、料理の重なり、肉や魚の偏りも見る
+const WEEK = { short: 36, buy: 3, again: { main: 2.5, side: 0.5 }, next: 0.5, food: 0.15, avoid: 3, meat: 1.5, moves: 90000, hot: 0.8, cold: 0.03 };
+const often = (n) => WEEK.meat * Math.max(0, n - 3) ** 2; // 同じ肉や魚は週3品まで。こえるほど強く避ける
 function agains(x, n) {
   if (x.kind !== 'recipe') return x.id.startsWith('01') || n < 4 ? 0 : WEEK.food * (n - 3) ** 2; // 単品は週3回までは気にしない
   return n < 2 ? 0 : WEEK.again[/^(main|dish)/.test(x.role) ? 'main' : 'side'] * (n - 1) ** 2; // 3回、4回と続くほど強く避ける
@@ -202,13 +204,14 @@ export function makeWeek({ days, excl, maxMinutes = null, snackMax, rng = Math.r
   };
   const scores = plans.map((d, i) => dayScore(d, week[i]));
   // 材料と料理を、週に何回使うか数えておく
-  const buys = new Map(); const dishes = new Map();
+  const buys = new Map(); const dishes = new Map(); const meats = new Map();
   const count = (map, k, n) => { const was = map.get(k) ?? 0; map.set(k, was + n); return was; };
   /** 品を足す（n=1）・外す（n=-1）。戻り値は重みの増減。 */
   const move = (items, n) => {
     let p = 0;
     for (const x of items) {
       for (const id of x.buys) { const was = count(buys, id, n); if (was + (n < 0 ? n : 0) === 0) p += n * WEEK.buy; }
+      for (const id of x.meat ?? []) { const was = count(meats, id, n); p += often(was + n) - often(was); }
       const was = count(dishes, x.id, n);
       p += agains(x, was + n) - agains(x, was);
     }
