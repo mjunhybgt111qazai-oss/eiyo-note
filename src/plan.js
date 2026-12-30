@@ -35,6 +35,7 @@ function describe(x) {
   const out = { ...x, nv, buys, vec: FOOD_KEYS.map((k) => nv.v[k]), leads: [`${x.kind}:${x.id}`] };
   if (x.kind === 'recipe') {
     const r = OF.recipe(x);
+    out.role = r.role;
     const ids = r.items.map(([id]) => id);
     const lead = ids.find((id) => id.slice(0, 2) !== '01' && id.slice(0, 2) !== '17');
     if (lead) out.leads.push(FOOD_BY_ID.get(lead).name.replace(/（.*/, ''));
@@ -77,8 +78,6 @@ const SHAPES = {
   snack: [['sweet'], ['sweet', 'light'], ['sweet', 'light']],
 };
 
-// 材料を1つ増やす重み。1項目が目安から外れる重み（0.3〜）より十分小さくし、栄養を優先する
-const NEW_BUY = 0.07;
 const ix = Object.fromEntries(FOOD_KEYS.map((k, i) => [k, i]));
 /** 必要量からの外れ具合。0なら、すべての項目が目安の範囲に入っている。 */
 function shortfall(t, req) {
@@ -116,34 +115,45 @@ function repeats(items, avoid) {
   return p;
 }
 
+const poolsFor = (req, excl, maxMinutes, snackMax) => planPools(excl, req.energy.target, maxMinutes, {
+  // たんぱく質が多く必要な人（筋トレコースなど）も、主菜を1.5人前まで選べるようにする
+  snackMax, bigMain: req.energy.target > 2800 || (req.protein.target * 4) / req.energy.target > 0.16,
+});
+/** 食事ごとに、候補が残っている組み立て方だけにする。 */
+const shapesFor = (pools, open) => Object.fromEntries(open.map((m) => {
+  const main = (s) => /^(main|dish|sweet)/.test(s);
+  const usable = SHAPES[m].filter((shape) => shape.every((s) => pools[s].length || !(main(s) || s === 'rice' || s === 'bread')));
+  return [m, usable.map((shape) => shape.filter((s) => pools[s].length))];
+}));
+const buildMeal = (pools, shapes, pick) => (shapes.length ? pick(shapes).map((slot) => ({ ...pick(pools[slot]), slot })) : []);
+const fixedMeals = (keep) => Object.fromEntries(PLAN_MEALS.filter((m) => keep[m]).map((m) => [m, keep[m].map(describe)]));
+const totals = (items) => FOOD_KEYS.map((_, i) => items.reduce((s, x) => s + x.vec[i], 0));
+/** 食事の1品だけを、同じ役割の別の品に替える。 */
+function swapOne(meal, pools, pick, rng) {
+  const j = Math.floor(rng() * meal.length);
+  return meal.map((x, n) => (n === j ? { ...pick(pools[x.slot]), slot: x.slot } : x));
+}
+const plain = (day) => Object.fromEntries(PLAN_MEALS.map((m) => [m, day[m].map(({ kind, id, amount, unit }) => ({ kind, id, amount, unit }))]));
+
 /**
  * 1日分の献立を作る。戻り値 { meals: { breakfast: [{ kind, id, amount, unit }], ... } }。作れないときは null。
  * maxMinutes: 1品の所要時間の上限（分）。null なら上限なし
  * snackMax: 間食のお菓子1つの上限（kcal）
- * stock: 続けて何日分か作るとき、ほかの日に買う材料の番号（Set）。渡すと、新しく買う材料が増えにくい品を選ぶ
  * keep: 変えずに残す食事 / avoid: なるべく避けたい品の番号 / rng: 0以上1未満の乱数
  */
-export function makePlan({ req, excl, maxMinutes = null, snackMax, stock = null, keep = {}, avoid = [], rng = Math.random }) {
-  const pools = planPools(excl, req.energy.target, maxMinutes, {
-    // たんぱく質が多く必要な人（筋トレコースなど）も、主菜を1.5人前まで選べるようにする
-    snackMax, bigMain: req.energy.target > 2800 || (req.protein.target * 4) / req.energy.target > 0.16,
-  });
+export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, avoid = [], rng = Math.random }) {
+  const pools = poolsFor(req, excl, maxMinutes, snackMax);
   const pick = (a) => a[Math.floor(rng() * a.length)];
   const open = PLAN_MEALS.filter((m) => !keep[m]);
-  const shapes = Object.fromEntries(open.map((m) => {
-    const main = (s) => /^(main|dish|sweet)/.test(s);
-    const usable = SHAPES[m].filter((shape) => shape.every((s) => pools[s].length || !(main(s) || s === 'rice' || s === 'bread')));
-    return [m, usable.map((shape) => shape.filter((s) => pools[s].length))];
-  }));
+  const shapes = shapesFor(pools, open);
   if (open.some((m) => m !== 'snack' && !shapes[m].length)) return null;
-  const build = (m) => (shapes[m].length ? pick(shapes[m]).map((slot) => ({ ...pick(pools[slot]), slot })) : []);
-  const fixed = Object.fromEntries(PLAN_MEALS.filter((m) => keep[m]).map((m) => [m, keep[m].map(describe)]));
+  const build = (m) => buildMeal(pools, shapes[m], pick);
+  const fixed = fixedMeals(keep);
   const avoidSet = new Set(avoid);
   const score = (day) => {
     const items = PLAN_MEALS.flatMap((m) => day[m]);
-    const t = FOOD_KEYS.map((_, i) => items.reduce((s, x) => s + x.vec[i], 0));
-    const extra = stock ? new Set(items.flatMap((x) => x.buys).filter((id) => !stock.has(id))).size : 0;
-    return shortfall(t, req) + repeats(items, avoidSet) + extra * NEW_BUY;
+    const t = totals(items);
+    return shortfall(t, req) + repeats(items, avoidSet);
   };
   let best = null;
   for (let round = 0; round < 6 && !(best?.p < 1e-9); round++) {
@@ -151,28 +161,79 @@ export function makePlan({ req, excl, maxMinutes = null, snackMax, stock = null,
     let p = score(day);
     for (let i = 0; i < 900 && p > 1e-9; i++) {
       const m = pick(open);
-      let next;
-      if (rng() < 0.12 || !day[m].length) next = build(m);
-      else {
-        const j = Math.floor(rng() * day[m].length);
-        next = day[m].map((x, n) => (n === j ? { ...pick(pools[x.slot]), slot: x.slot } : x));
-      }
+      const next = rng() < 0.12 || !day[m].length ? build(m) : swapOne(day[m], pools, pick, rng);
       const q = score({ ...day, [m]: next });
       if (q <= p) { day = { ...day, [m]: next }; p = q; }
     }
     if (!best || p < best.p) best = { p, day };
   }
-  return { meals: Object.fromEntries(PLAN_MEALS.map((m) => [m, best.day[m].map(({ kind, id, amount, unit }) => ({ kind, id, amount, unit }))])) };
+  return { meals: plain(best.day) };
+}
+
+// 1週間をまとめて作るときの重み。栄養（short 倍）を最優先し、次に買う種類、料理の重なりの順に見る
+const WEEK = { short: 4, buy: 0.6, again: { main: 1, side: 0.4 }, next: 0.5, food: 0.15, avoid: 1.5, moves: 60000, hot: 0.8, cold: 0.03 };
+function agains(x, n) {
+  if (x.kind !== 'recipe') return x.id.startsWith('01') || n < 4 ? 0 : WEEK.food * (n - 3) ** 2; // 単品は週3回までは気にしない
+  return n < 2 ? 0 : WEEK.again[/^(main|dish)/.test(x.role) ? 'main' : 'side'] * ((n * (n - 1)) / 2);
 }
 
 /**
- * 続けて何日分か作るときに避ける品。料理はその期間ずっと、単品（果物・ヨーグルトなど）は前後の日だけ避ける。
- * others: [{ gap: 何日離れているか, meals }]
+ * 何日分かの献立を同時に作る。買う材料の種類が少なくなるように、日をまたいで使い回す。作れないときは null。
+ * days: [{ req, keep, avoid }]（1日ずつの必要量・変えずに残す食事・なるべく避けたい品の番号）
  */
-export const avoidFor = (others) => others.flatMap(({ gap, meals }) => PLAN_MEALS.flatMap((m) => meals[m]).filter((x) => x.kind === 'recipe' || gap <= 1).map((x) => x.id));
-
-/** 献立で買う材料の番号。 */
-export const stockOf = (list) => new Set(list.flatMap((meals) => PLAN_MEALS.flatMap((m) => meals[m]).flatMap((x) => describe(x).buys)));
+export function makeWeek({ days, excl, maxMinutes = null, snackMax, rng = Math.random }) {
+  const pick = (a) => a[Math.floor(rng() * a.length)];
+  const cache = new Map();
+  const plans = days.map(({ req, keep = {}, avoid = [] }) => {
+    const key = `${req.energy.target}/${req.protein.target}`;
+    if (!cache.has(key)) cache.set(key, poolsFor(req, excl, maxMinutes, snackMax));
+    const pools = cache.get(key);
+    const open = PLAN_MEALS.filter((m) => !keep[m]);
+    return { req, pools, open, shapes: shapesFor(pools, open), fixed: fixedMeals(keep), avoid: new Set(avoid) };
+  });
+  if (plans.some((d) => d.open.some((m) => m !== 'snack' && !d.shapes[m].length))) return null;
+  const build = (d, m) => buildMeal(d.pools, d.shapes[m], pick);
+  const week = plans.map((d) => ({ ...d.fixed, ...Object.fromEntries(d.open.map((m) => [m, build(d, m)])) }));
+  const dayScore = (d, day) => {
+    const items = PLAN_MEALS.flatMap((m) => day[m]);
+    const t = totals(items);
+    const again = items.filter((x) => x.kind === 'recipe' && d.avoid.has(x.id)).length; // 作り直したのに同じ料理、を防ぐ
+    return WEEK.short * shortfall(t, d.req) + repeats(items, d.avoid) + again * WEEK.avoid;
+  };
+  const scores = plans.map((d, i) => dayScore(d, week[i]));
+  // 材料と料理を、週に何回使うか数えておく
+  const buys = new Map(); const dishes = new Map();
+  const count = (map, k, n) => { const was = map.get(k) ?? 0; map.set(k, was + n); return was; };
+  /** 品を足す（n=1）・外す（n=-1）。戻り値は重みの増減。 */
+  const move = (items, n) => {
+    let p = 0;
+    for (const x of items) {
+      for (const id of x.buys) { const was = count(buys, id, n); if (was + (n < 0 ? n : 0) === 0) p += n * WEEK.buy; }
+      const was = count(dishes, x.id, n);
+      p += agains(x, was + n) - agains(x, was);
+    }
+    return p;
+  };
+  const near = (i, meal) => { // 前後の日と同じ料理
+    let p = 0;
+    for (const j of [i - 1, i + 1]) if (week[j]) for (const m of PLAN_MEALS) for (const y of week[j][m]) if (y.kind === 'recipe' && meal.some((x) => x.id === y.id)) p += WEEK.next;
+    return p;
+  };
+  for (const day of week) for (const m of PLAN_MEALS) move(day[m], 1);
+  const free = plans.map((d, i) => i).filter((i) => plans[i].open.length);
+  // 一部だけ作り直すときは、入れ替える食事の数に合わせて試す回数を減らす
+  const MOVES = Math.min(WEEK.moves, free.reduce((a, i) => a + plans[i].open.length, 0) * 3000);
+  for (let k = 0; k < MOVES; k++) {
+    const heat = WEEK.hot * (WEEK.cold / WEEK.hot) ** (k / MOVES);
+    const i = pick(free); const d = plans[i]; const m = pick(d.open); const old = week[i][m];
+    const next = rng() < 0.12 || !old.length ? build(d, m) : swapOne(old, d.pools, pick, rng);
+    const day = { ...week[i], [m]: next };
+    const s = dayScore(d, day);
+    const diff = s - scores[i] + move(old, -1) + move(next, 1) + near(i, next) - near(i, old);
+    if (diff <= 0 || rng() < Math.exp(-diff / heat)) { week[i] = day; scores[i] = s; } else { move(next, -1); move(old, 1); }
+  }
+  return week.map(plain);
+}
 
 export const planTotal = (meals) => sum(PLAN_MEALS.flatMap((m) => meals[m].map(nutritionOf)));
 /** 目安の範囲から外れている項目。 */

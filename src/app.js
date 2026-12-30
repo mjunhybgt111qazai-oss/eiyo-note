@@ -6,7 +6,7 @@ import { ageOn, bandIndex, canChooseHigh, canMenstruate, requirements } from './
 import { judge, goalOf } from './status.js';
 import { COURSES, courseState } from './course.js';
 import { recommend } from './recommend.js';
-import { DIET_SNACK_MAX, PLAN_MEALS, avoidFor, makePlan, planMisses, planTotal, stockOf } from './plan.js';
+import { DIET_SNACK_MAX, PLAN_MEALS, makePlan, makeWeek, planMisses, planTotal } from './plan.js';
 import { gramText, isBought, memoText, shoppingList } from './shopping.js';
 import { buddy } from './mascot.js';
 import { radar, radarLegend, shortName } from './radar.js';
@@ -464,7 +464,8 @@ const excluded = () => state.settings.exclude;
 const usableMeals = (meals) => Object.fromEntries(PLAN_MEALS.map((m) => [m, (meals[m] ?? []).filter((x) => resolve(x.kind, x.id)?.units.some(([u]) => u === x.unit))]));
 const planMeals = () => state.plan && usableMeals(state.plan.meals);
 /** いまの設定（必要量・除外・所要時間・コース）で、その日の献立を1日分作る。 */
-const buildDay = (date, keep, avoid, stock) => makePlan({ req: reqFor(date), excl: excluded(), maxMinutes: state.settings.planMax, snackMax: courseNow().course === 'diet' ? DIET_SNACK_MAX : undefined, keep, avoid, stock });
+const planOpts = () => ({ excl: excluded(), maxMinutes: state.settings.planMax, snackMax: courseNow().course === 'diet' ? DIET_SNACK_MAX : undefined });
+const buildDay = (date, keep, avoid) => makePlan({ req: reqFor(date), ...planOpts(), keep, avoid });
 const NO_PLAN = '条件に合う献立を作れませんでした。所要時間の上限をのばすか、設定で除外する食材を減らしてください';
 async function newPlan(meal) {
   const old = planMeals();
@@ -515,22 +516,23 @@ const WEEK = 7;
 const planTerms = () => JSON.stringify([state.settings.planMax ?? null, courseNow().course, state.settings.exclude, state.settings.overrides]);
 const weekDays = () => (state.week?.days ?? []).map((d) => ({ ...d, meals: usableMeals(d.meals) }));
 const dayAdded = (d, m) => (d.added?.[m] ?? []).some((id) => state.records.some((r) => r.id === id && r.date === d.date));
-const daysApart = (a, b) => Math.abs(Math.round((Date.parse(a) - Date.parse(b)) / 864e5));
-const othersOf = (days, date) => days.filter((d) => d.date !== date).map((d) => ({ gap: daysApart(d.date, date), meals: d.meals }));
+/** 決まっている食事（keep）を残して、何日分かを同時に作る。plan: [{ date, keep, avoid }] */
+const buildDays = (plan) => makeWeek({ days: plan.map((d) => ({ ...d, req: reqFor(d.date) })), ...planOpts() });
+const idsOf = (meals, only = PLAN_MEALS) => only.flatMap((m) => meals[m]).map((x) => x.id);
 /** start から7日分を作る。すでに記録した食事はそのまま残す。 */
 async function newWeek(start) {
   const old = weekDays();
   const before = [state.week, state.shop];
-  const days = [];
-  for (let i = 0; i < WEEK; i++) {
+  const plan = Array.from({ length: WEEK }, (_, i) => {
     const date = shift(start, i);
     const was = old.find((d) => d.date === date);
     const fixed = was ? PLAN_MEALS.filter((m) => dayAdded(was, m)) : [];
-    if (fixed.length === PLAN_MEALS.length) { days.push(was); continue; }
-    const made = buildDay(date, Object.fromEntries(fixed.map((m) => [m, was.meals[m]])), [...avoidFor(othersOf(days, date)), ...(was ? avoidFor([{ gap: 0, meals: was.meals }]) : [])], stockOf(days.map((d) => d.meals)));
-    if (!made) { toast(NO_PLAN); return; }
-    days.push({ date, meals: made.meals, added: Object.fromEntries(fixed.map((m) => [m, was.added[m]])) });
-  }
+    const pickOf = (from) => Object.fromEntries(fixed.map((m) => [m, from[m]]));
+    return { date, keep: was ? pickOf(was.meals) : {}, added: was ? pickOf(was.added) : {}, avoid: was ? idsOf(was.meals) : [] };
+  });
+  const made = buildDays(plan);
+  if (!made) { toast(NO_PLAN); return; }
+  const days = plan.map(({ date, added }, i) => ({ date, meals: made[i], added }));
   await saveKv('week', { days, terms: planTerms() });
   // 別の週に進んだら、買い物のチェックもやり直す
   if (state.shop && old[0]?.date !== start) await saveKv('shop', { ...state.shop, weekBought: {} });
@@ -544,10 +546,12 @@ async function redoDay(date, meal) {
   const d = days.find((x) => x.date === date);
   const open = PLAN_MEALS.filter((m) => (meal ? m === meal : true) && !dayAdded(d, m));
   if (!open.length) return;
-  const keep = Object.fromEntries(PLAN_MEALS.filter((m) => !open.includes(m)).map((m) => [m, d.meals[m]]));
-  const made = buildDay(date, keep, [...avoidFor(othersOf(days, date)), ...open.flatMap((m) => d.meals[m]).map((x) => x.id)], stockOf(days.filter((x) => x.date !== date).map((x) => x.meals)));
+  // ほかの日の材料を使い回せるように、ほかの日は変えずに渡す
+  const made = buildDays(days.map((x) => (x.date !== date ? { date: x.date, keep: x.meals }
+    : { date, keep: Object.fromEntries(PLAN_MEALS.filter((m) => !open.includes(m)).map((m) => [m, x.meals[m]])), avoid: idsOf(x.meals, open) })));
   if (!made) { toast(NO_PLAN); return; }
-  await saveKv('week', { ...state.week, days: state.week.days.map((x) => (x.date === date ? { ...x, meals: made.meals } : x)) });
+  const meals = made[days.indexOf(d)];
+  await saveKv('week', { ...state.week, days: state.week.days.map((x) => (x.date === date ? { ...x, meals } : x)) });
   render(true);
 }
 async function recordDay(date, meal) {
@@ -569,7 +573,7 @@ function viewWeek() {
   const make = (label, cls) => html`<div class="weekmake"><button type="button" class="${cls}" data-act="week-new" data-date="${now}">今日から${label}</button><button type="button" class="${cls}" data-act="week-new" data-date="${shift(now, 1)}">明日から${label}</button></div>`;
   if (!days.length || over) {
     view.innerHTML = html`${top}${buddy('cook', over ? '前の1週間が終わったよ。次の1週間を作ろう。' : '7日分の献立と、買い物のメモをまとめて作るよ。')}
-      <p class="lead">1日ごとに必要量に合わせ、同じ料理が続かず、買う材料が増えすぎないように組み合わせます。設定で除外した食材は使いません。</p>
+      <p class="lead">1日ごとに必要量に合わせ、買う材料の種類が少なくなるように、同じ食材を何日かに分けて使い回します。同じ料理が週に2回ほど出ることがあります。設定で除外した食材は使いません。</p>
       ${course}${limitPicker()}${make('作る', 'primary')}<p class="note plan-note">${NOTE}</p>`;
     return;
   }
