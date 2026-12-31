@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#1f6b4a" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#184434" media="(prefers-color-scheme: dark)">
-<meta name="description" content="食べたものを選ぶと、足りない栄養素と今日食べるとよいものがわかります">
+<meta name="description" content="1週間のごはんと買い物が、栄養ごと決まる。必要量に合わせた献立を自動で作り、材料を買い物メモにまとめます">
 <title>栄養ノート</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -16,7 +16,7 @@
 <body>
 <main id="view" tabindex="-1"><p class="empty">読み込んでいます…</p></main>
 <nav id="tabs" aria-label="メニュー" hidden>
-  <a href="#/today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16a8 8 0 0 1-16 0zM9 7q-1-2 0-3M14 7q-1-2 0-3"/></svg>今日</a><a href="#/recipes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6M9 13h6"/></svg>献立</a><a href="#/review"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>ふりかえり</a><a href="#/settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.500"/><circle cx="15" cy="17" r="2.500"/></svg>設定</a>
+  <a href="#/today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16a8 8 0 0 1-16 0zM9 7q-1-2 0-3M14 7q-1-2 0-3"/></svg>今日</a><a href="#/week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6M9 13h6"/></svg>献立</a><a href="#/shop/week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14l-1.200 11H6.200zM9 12V7a3 3 0 0 1 6 0v5"/></svg>買い物</a><a href="#/review"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>ふりかえり</a><a href="#/settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.500"/><circle cx="15" cy="17" r="2.500"/></svg>設定</a>
 </nav>
 <dialog id="sheet"></dialog>
 <div id="update" role="status" aria-live="polite"></div>

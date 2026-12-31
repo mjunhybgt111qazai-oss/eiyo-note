@@ -250,3 +250,20 @@ textarea { padding: 10px 12px; line-height: 1.6; resize: vertical; }
 #crop { display: block; max-width: 100%; max-height: 52vh; margin: 0 auto; border-radius: 10px; touch-action: none; cursor: crosshair; }
 progress { width: 100%; height: 10px; accent-color: var(--accent); margin: 8px 0 12px; }
 .doubt input { border-color: var(--near) !important; background-color: var(--near-bg) !important; } .doubt em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--near); margin-left: 6px; }
+
+/* 献立を主役にした今日の画面 */
+.card { background: var(--paper); border-radius: 18px; padding: 12px 14px 14px; }
+.card .head { margin-bottom: 2px; }
+.tmenu li { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; min-height: 68px; padding: 10px 0; border-top: 1px solid var(--line); }
+.tmenu li > b { color: var(--accent); font-size: 14px; white-space: nowrap; } .tmenu li > div { min-width: 0; } .tmenu .row-name { display: block; line-height: 1.45; } .tmenu .done { padding: 0 2px; white-space: nowrap; }
+.ate-btn { min-width: 72px; min-height: 44px; padding: 0 12px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 700; } .ate-btn.sub { background: none; border: 1.5px solid var(--accent); color: var(--accent); }
+a.primary, a.secondary, a.link { display: grid; place-items: center; text-align: center; text-decoration: none; } a.link { text-decoration: underline; } .card .pair a { font-size: 14px; min-height: 48px; }
+.tagline { font-size: 22px; line-height: 1.45; margin: 4px 0 10px; } .tagline span, .invite h2 span { display: inline-block; } .invite h2 { font-size: 20px; line-height: 1.45; }
+.prog { font-size: 14px; color: var(--sub); font-variant-numeric: tabular-nums; } .prog b { color: var(--ink); font-size: 18px; } .prog .to { color: var(--ok); }
+.r-plan { fill: none; stroke: var(--ok); stroke-width: 2.6; stroke-dasharray: .1 5.2; stroke-linecap: round; } .lg-plan { border-top: 3px dotted var(--ok); } .lg-data { border-top: 3px solid var(--data); }
+.welcome ol { counter-reset: s; } .welcome li { counter-increment: s; display: grid; grid-template-columns: 28px 3.2em 1fr; gap: 8px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; } .welcome li b { font-size: 15px; color: var(--accent); }
+.welcome li::before { content: counter(s); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.welcome + h2 { margin-bottom: 14px; } .more { margin-top: 28px; } .more .planlink { margin-bottom: 10px; }
+.kcal b { display: block; font-size: 12px; } .kcal .full { color: var(--ok); } .kcal .part { color: var(--near); }
+.kw-line { stroke: var(--k-white); } .daychart { padding: 0; }
+a.mini { display: inline-flex; align-items: center; }
