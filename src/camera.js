@@ -3,8 +3,8 @@
 import { mergeResults, parseLabel, score } from './label-text.js';
 
 const vendor = (f) => new URL(`../vendor/${f}`, import.meta.url).href;
-export const PARTS = { ort: [2, 11246032], vision: [5, 40659901] }; // tools/build_camera.py の出力 [個数, 合計の大きさ]
-export const DOWNLOAD = { label: 6, photo: 52 }; // 初回の大きさの目安（MB）
+export const PARTS = { ort: [2, 11246032], vision: [8, 63267466] }; // tools/build_camera.py の出力 [個数, 合計の大きさ]
+export const DOWNLOAD = { label: 6, photo: 75 }; // 初回の大きさの目安（MB）
 export class CameraError extends Error {}
 const offline = () => new CameraError('読み取りに必要なデータを取得できませんでした。通信できる場所で、もう一度お試しください。');
 
@@ -138,15 +138,11 @@ export async function readLabel(photo, box, { onProgress, signal }) {
 
 /** 料理の写真を判定し、近いものを順に返す。{ refs: ['recipe:…'], food: 料理らしいか } */
 export function judgePhoto(photo, { onProgress, signal }) {
-  const S = 224, images = [];
-  // 中央を切り取ったものと、全体を収めたものの両方で見る
-  for (const fit of [Math.min, Math.max]) {
-    const side = fit(photo.width, photo.height), c = canvasOf(S, S), g = c.getContext('2d', { willReadFrequently: true });
-    g.fillStyle = '#7a7468'; g.fillRect(0, 0, S, S); g.imageSmoothingQuality = 'high';
-    const k = S / side;
-    g.drawImage(photo, (S - photo.width * k) / 2, (S - photo.height * k) / 2, photo.width * k, photo.height * k);
-    images.push(g.getImageData(0, 0, S, S).data);
-  }
+  // 中央を正方形に切り取って見る（全体を収めた画像も合わせて見ても、正解は増えず、時間が2倍になる）
+  const S = 224, k = S / Math.min(photo.width, photo.height), c = canvasOf(S, S), g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(photo, (S - photo.width * k) / 2, (S - photo.height * k) / 2, photo.width * k, photo.height * k);
+  const rgba = g.getImageData(0, 0, S, S).data;
   return new Promise((ok, ng) => {
     const w = new Worker(new URL('./photo-worker.js', import.meta.url), { type: 'module' });
     const end = (fn, x) => { w.terminate(); signal.removeEventListener('abort', abort); fn(x); };
@@ -158,16 +154,16 @@ export function judgePhoto(photo, { onProgress, signal }) {
       else if (data.error) { console.warn(data.error); end(ng, /download|fetch|load/i.test(data.error) ? offline() : new CameraError('写真を判定できませんでした。ほかのアプリを閉じて、もう一度お試しください。')); }
       else end(ok, pickCandidates(data.scored));
     };
-    w.postMessage({ images, parts: PARTS });
+    w.postMessage({ rgba, parts: PARTS });
   });
 }
 
 /** 上位から重ならないように候補を選ぶ。先に代表を並べ、上位3つの仲間を後ろに足す。 */
 export function pickCandidates(scored, limit = 8) {
   const hits = scored.filter((x) => x.refs.length);
-  // 料理の写真26枚と風景など8枚で比べ、料理は0.10以上、料理以外は0.04以下の差だったので、その間で分ける
+  // 料理の写真74枚と風景・画面など41枚で比べ、料理は0.076以上、料理以外は0.046以下の差だったので、その間で分ける
   const other = scored.find((x) => !x.refs.length);
-  const food = !other || hits[0].s - other.s >= 0.07;
+  const food = !other || hits[0].s - other.s >= 0.06;
   const refs = [...new Set([...hits.slice(0, limit).map((x) => x.refs[0]), ...hits.slice(0, 3).flatMap((x) => x.refs.slice(1))])];
   return { food, refs };
 }
