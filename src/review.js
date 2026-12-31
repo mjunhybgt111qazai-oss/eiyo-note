@@ -1,6 +1,7 @@
 // ふりかえり: 日ごとの集計と、直近1週間で不足しがちな栄養素。
 import { NUTRIENTS } from './nutrients.js';
 import { sum } from './nutrition.js';
+import { PLAN_MEALS, planTotal } from './plan.js';
 import { goalOf, gt, judge, lt, upperValue } from './status.js';
 
 /** 日付ごとの合計。 */
@@ -10,6 +11,22 @@ export function totalsByDate(records) {
   return new Map([...map].map(([d, list]) => [d, sum(list)]));
 }
 export const okCount = (nv, req) => NUTRIENTS.filter((n) => judge(n.key, req[n.key], nv).level === 'ok').length;
+
+const NOTHING = Object.fromEntries(PLAN_MEALS.map((m) => [m, []]));
+/** 献立の代わりに別のものを食べたか。果物1つなどの軽い追加と区別するため、献立の半分以上のカロリーを記録したら、そう見なす。 */
+export const isReplaced = (records, meals, m) => {
+  const eaten = records.filter((r) => r.meal === m).map((r) => r.nv);
+  return eaten.length > 0 && sum(eaten).v.energy >= planTotal({ ...NOTHING, [m]: meals[m] }).v.energy / 2;
+};
+/**
+ * 残りの献立も食べたときの、その日の栄養。
+ * 「食べた」にした食事と、代わりに別のものを食べた食事は、残りに数えない。残りがなければ null。
+ */
+export function withPlan(records, meals, isDone) {
+  const rest = PLAN_MEALS.filter((m) => meals[m].length && !isDone(m) && !isReplaced(records, meals, m));
+  if (!rest.length) return null;
+  return { rest, nv: sum([...records.map((r) => r.nv), planTotal({ ...NOTHING, ...Object.fromEntries(rest.map((m) => [m, meals[m]])) })]) };
+}
 
 /**
  * 記録がある日だけを見て、半分以上の日で目安に届かなかった栄養素を返す。

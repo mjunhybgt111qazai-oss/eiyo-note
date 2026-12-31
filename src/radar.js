@@ -45,21 +45,23 @@ function valueText(n, req, nv, dish) {
   return `${Math.floor((v / req.target) * 100 + 1e-6)}%`;
 }
 
-/** dish: 1品の栄養（1食分の目安と比べる）。empty: まだ記録がない日（目安の線だけ描く）。 */
-export function radar(nv, req, { dish = false, empty = false } = {}) {
+/** dish: 1品の栄養（1食分の目安と比べる）。empty: まだ記録がない日（目安の線だけ描く）。plan: 残りの献立も食べたときの栄養（点線で重ねる）。 */
+export function radar(nv, req, { dish = false, empty = false, plan = null } = {}) {
   const pts = NUTRIENTS.map((n) => (dish ? dishPosition(n.key, req[n.key], nv) : position(n.key, req[n.key], nv)));
   const js = NUTRIENTS.map((n) => judge(n.key, req[n.key], nv));
   const misses = NUTRIENTS.filter((_, i) => js[i].level !== 'ok');
   const label = empty ? '栄養のレーダーチャート。まだ記録がありません。'
     : dish ? `栄養のレーダーチャート。${NUTRIENTS.map((n) => `${n.label} ${valueText(n, req[n.key], nv, true)}`).join('、')}`
       : `栄養のレーダーチャート。目安に入っているのは${13 - misses.length}項目。${misses.map((n) => `${n.label}は${judge(n.key, req[n.key], nv).label}`).join('、')}`;
-  return html`<svg class="radar ${dish && 'is-dish'}" viewBox="-17 0 394 330" role="img" aria-label="${label}">
+  const planLabel = plan ? `。残りの献立も食べると${NUTRIENTS.filter((n) => judge(n.key, req[n.key], plan).level === 'ok').length}項目が目安に入ります` : '';
+  return html`<svg class="radar ${dish && 'is-dish'}" viewBox="-17 0 394 330" role="img" aria-label="${label}${planLabel}">
     ${!dish && html`<path class="r-band" fill-rule="evenodd" d="M${CX - LIMIT * R} ${CY}a${LIMIT * R} ${LIMIT * R} 0 1 0 ${2 * LIMIT * R} 0a${LIMIT * R} ${LIMIT * R} 0 1 0 ${-2 * LIMIT * R} 0ZM${CX - GOAL * R} ${CY}a${GOAL * R} ${GOAL * R} 0 1 0 ${2 * GOAL * R} 0a${GOAL * R} ${GOAL * R} 0 1 0 ${-2 * GOAL * R} 0Z"/>`}
     ${NUTRIENTS.map((_, i) => { const [x, y] = point(i, 1); return html`<line class="r-axis" x1="${CX}" y1="${CY}" x2="${n1(x)}" y2="${n1(y)}"/>`; })}
     ${!empty && html`<path class="r-area" d="${path(pts)}"/>`}
     ${!dish && html`<circle class="r-low" cx="${CX}" cy="${CY}" r="${n1(GOAL * LOW_RATIO * R)}"/>`}
     <circle class="r-halo" cx="${CX}" cy="${CY}" r="${n1(GOAL * R)}"/><circle class="r-goal" cx="${CX}" cy="${CY}" r="${n1(GOAL * R)}"/>
     ${!dish && html`<circle class="r-halo" cx="${CX}" cy="${CY}" r="${n1(LIMIT * R)}"/><circle class="r-limit" cx="${CX}" cy="${CY}" r="${n1(LIMIT * R)}"/>`}
+    ${plan && html`<path class="r-plan" d="${path(NUTRIENTS.map((n) => position(n.key, req[n.key], plan)))}"/>`}
     ${!empty && html`<path class="r-line" d="${path(pts)}"/>`}
     ${NUTRIENTS.map((n, i) => {
       const [x, y] = point(i, 1.06);
@@ -75,6 +77,6 @@ export function radar(nv, req, { dish = false, empty = false } = {}) {
         ${!empty && html`<text class="r-val" x="${n1(x)}" y="${n1(ty + 14)}" text-anchor="${anchor}">${!dish && MARK[level] && html`<tspan class="r-mark">${MARK[level]}</tspan>`}${valueText(n, req[n.key], nv, dish)}</text>`}</g>`;
     })}</svg>`;
 }
-export const radarLegend = (dish) => (dish
+export const radarLegend = (dish, plan) => (dish
   ? html`<ul class="legend"><li><i class="lg-goal"></i>1食分の目安（1日の3分の1）</li></ul>`
-  : html`<ul class="legend"><li><i class="lg-goal"></i>達成ライン</li><li><i class="lg-band"></i>ちょうどよい</li><li><i class="lg-limit"></i>取りすぎライン</li></ul>`);
+  : html`<ul class="legend">${plan && html`<li><i class="lg-data"></i>食べた分</li><li><i class="lg-plan"></i>献立どおりなら</li>`}<li><i class="lg-goal"></i>達成ライン</li><li><i class="lg-band"></i>ちょうどよい</li><li><i class="lg-limit"></i>取りすぎライン</li></ul>`);
