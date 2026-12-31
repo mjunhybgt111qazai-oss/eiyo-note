@@ -6,9 +6,9 @@ tessdata_fast (jpn.traineddata)
   Apache License 2.0  https://github.com/tesseract-ocr/tessdata_fast
 onnxruntime-web 1.20.1 (ort.wasm.min.mjs, ort-wasm-simd-threaded.mjs, ort-*.bin)
   MIT License, Copyright (c) Microsoft Corporation  https://github.com/microsoft/onnxruntime
-TinyCLIP-ViT-40M-32-Text-19M-LAION400M (vision-*.bin。画像側だけを取り出し、一部の計算を置き換えて分割したもの)
-  MIT License, Copyright (c) Microsoft Corporation  https://github.com/microsoft/Cream/tree/main/TinyCLIP
-  変換版: https://huggingface.co/onnx-community/TinyCLIP-ViT-40M-32-Text-19M-LAION400M-ONNX
+SigLIP 2 base patch16 224 (vision-*.bin。画像側だけを4ビットに圧縮した変換版を、分割したもの)
+  Apache License 2.0  Copyright Google LLC  https://huggingface.co/google/siglip2-base-patch16-224
+  変換版: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX
 
 ---- MIT License ----
 Permission is hereby granted, free of charge, to any person obtaining a copy
