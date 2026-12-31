@@ -1,7 +1,7 @@
 {
   "name": "栄養ノート",
   "short_name": "栄養ノート",
-  "description": "1週間のごはんと買い物が、栄養ごと決まる。",
+  "description": "ごはんと買い物が、栄養ごと決まる。",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",

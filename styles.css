@@ -267,3 +267,5 @@ a.primary, a.secondary, a.link { display: grid; place-items: center; text-align:
 .kcal b { display: block; font-size: 12px; } .kcal .full { color: var(--ok); } .kcal .part { color: var(--near); }
 .kw-line { stroke: var(--k-white); } .daychart { padding: 0; }
 a.mini { display: inline-flex; align-items: center; }
+.limit .chips.even { display: grid; gap: 6px; } .limit .chips.d7 { grid-template-columns: repeat(7, 1fr); } .limit .chips.d4 { grid-template-columns: repeat(4, 1fr); } .chips.even button { padding: 0; min-width: 0; }
+.weekday + .block { margin-top: 28px; }
