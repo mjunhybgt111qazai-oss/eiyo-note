@@ -1,6 +1,6 @@
 // tools/build-sw.mjs が生成。直接編集しない。
-const CACHE = 'eiyo-note-caedd3a74de2';
-const CAMERA = 'eiyo-cam-052385c8124a';
+const CACHE = 'eiyo-note-49d5dc57fe2d';
+const CAMERA = 'eiyo-cam-1fede06cbc6d';
 const FILES = [
   "./",
   "data/dri.js",
