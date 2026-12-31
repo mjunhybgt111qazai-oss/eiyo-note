@@ -6,6 +6,8 @@ import { buyIdOf } from './shopping.js';
 import { gt, judge, lt } from './status.js';
 
 export const PLAN_MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
+// 1日のカロリーのうち、それぞれの食事が受け持つ割合。食べない食事があるときに、残りの食事を増やす目安に使う
+const SHARE = { breakfast: 0.25, lunch: 0.3, dinner: 0.35, snack: 0.1 };
 const SNACK_MAX = 200; // 間食のお菓子は1日200kcalくらいまで
 export const DIET_SNACK_MAX = 120; // ダイエットコースのお菓子
 const food = (id, ...amounts) => amounts.map((a) => ({ kind: 'food', id, amount: a, unit: 'g' }));
@@ -50,17 +52,19 @@ function describe(x) {
 }
 
 /** 除外する食材を使わず、所要時間が上限（分）以内の候補を、役割ごとに分ける。 */
-export function planPools(excl, energy, maxMinutes = null, { snackMax = SNACK_MAX, bigMain = energy > 2800 } = {}) {
+export function planPools(excl, energy, maxMinutes = null, { snackMax = SNACK_MAX, bigMain = energy > 2800, riceMax = energy > 2800 ? 350 : 250 } = {}) {
   const okFood = (x) => !isExcluded(FOOD_BY_ID.get(x.id), excl);
   const recipes = STANDARD_RECIPES.filter((r) => !recipeExcluded(r, excl) && (maxMinutes == null || r.minutes <= maxMinutes));
   // 必要量が多い人は、丼やめん、主菜を1.5人前まで増やせるようにする
-  const sizes = { dish: energy > 2300 ? [1, 1.5] : [1], main: bigMain ? [1, 1.5] : [1] };
+  // 必要量がとくに多い人や、食べない食事の分を補う人は、2人前まで
+  const two = energy > 3800 ? [2] : [];
+  const sizes = { dish: energy > 2300 ? [1, 1.5, ...two] : [1], main: bigMain ? [1, 1.5, ...two] : [1], side: two.length ? [1, 1.5] : [1] };
   const rec = (role, meal) => recipes.filter((r) => r.role === role && r.meals.includes(meal))
     .flatMap((r) => (sizes[role] ?? [1]).map((amount) => describe({ kind: 'recipe', id: r.id, amount, unit: '人前' })));
   const foods = (list) => list.filter(okFood).map(describe);
   const single = (ids) => foods(ids.map((id) => ({ kind: 'food', id, amount: FOOD_BY_ID.get(id).serving, unit: 'g' })));
   return {
-    rice: foods(RICE.filter((x) => energy > 2800 || x.amount <= 250)), bread: foods(BREAD),
+    rice: foods(RICE.filter((x) => x.amount <= riceMax)), bread: foods(BREAD),
     fruit: single(FRUIT), dairy: single(DAIRY), light: single(LIGHT),
     dishB: rec('dish', 'b'), dishW: rec('dish', 'w'), dishL: rec('dish', 'l'), dishD: rec('dish', 'd'),
     mainB: [...rec('main', 'b'), ...foods(MORNING)], mainW: rec('main', 'w'), mainL: rec('main', 'l'), mainD: rec('main', 'd'),
@@ -116,9 +120,12 @@ function repeats(items, avoid) {
   return p;
 }
 
-const poolsFor = (req, excl, maxMinutes, snackMax) => planPools(excl, req.energy.target, maxMinutes, {
+const energyFor = (req, eats) => (eats.length === PLAN_MEALS.length ? req.energy.target : req.energy.target / eats.reduce((a, m) => a + SHARE[m], 0));
+const poolsFor = (req, excl, maxMinutes, snackMax, eats) => planPools(excl, energyFor(req, eats), maxMinutes, {
   // たんぱく質が多く必要な人（筋トレコースなど）も、主菜を1.5人前まで選べるようにする
-  snackMax, bigMain: req.energy.target > 2800 || (req.protein.target * 4) / req.energy.target > 0.16,
+  // ごはん350gは、もともと必要量が多い人だけ。食べない食事を補うときは300gまで
+  riceMax: req.energy.target > 2800 ? 350 : energyFor(req, eats) > 2800 ? 300 : 250,
+  snackMax, bigMain: energyFor(req, eats) > 2800 || (req.protein.target * 4) / req.energy.target > 0.16,
 });
 /** 食事ごとに、候補が残っている組み立て方だけにする。 */
 const shapesFor = (pools, open) => Object.fromEntries(open.map((m) => {
@@ -127,6 +134,7 @@ const shapesFor = (pools, open) => Object.fromEntries(open.map((m) => {
   return [m, usable.map((shape) => shape.filter((s) => pools[s].length))];
 }));
 const buildMeal = (pools, shapes, pick) => (shapes.length ? pick(shapes).map((slot) => ({ ...pick(pools[slot]), slot })) : []);
+const skipped = (eats) => Object.fromEntries(PLAN_MEALS.filter((m) => !eats.includes(m)).map((m) => [m, []]));
 const fixedMeals = (keep) => Object.fromEntries(PLAN_MEALS.filter((m) => keep[m]).map((m) => [m, keep[m].map(describe)]));
 const totals = (items) => FOOD_KEYS.map((_, i) => items.reduce((s, x) => s + x.vec[i], 0));
 /** 食事の1品だけを、同じ役割の別の品に替える。 */
@@ -140,10 +148,12 @@ const plain = (day) => Object.fromEntries(PLAN_MEALS.map((m) => [m, day[m].map((
  * 1日分の献立を作る。戻り値 { meals: { breakfast: [{ kind, id, amount, unit }], ... } }。作れないときは null。
  * maxMinutes: 1品の所要時間の上限（分）。null なら上限なし
  * snackMax: 間食のお菓子1つの上限（kcal）
+ * eats: 食べる食事。ほかの食事は空にして、1日の必要量を残りの食事でそろえる
  * keep: 変えずに残す食事 / avoid: なるべく避けたい品の番号 / rng: 0以上1未満の乱数
  */
-export function makePlan({ req, excl, maxMinutes = null, snackMax, keep = {}, avoid = [], rng = Math.random }) {
-  const pools = poolsFor(req, excl, maxMinutes, snackMax);
+export function makePlan({ req, excl, maxMinutes = null, snackMax, eats = PLAN_MEALS, keep: kept = {}, avoid = [], rng = Math.random }) {
+  const keep = { ...skipped(eats), ...kept };
+  const pools = poolsFor(req, excl, maxMinutes, snackMax, eats);
   const pick = (a) => a[Math.floor(rng() * a.length)];
   const open = PLAN_MEALS.filter((m) => !keep[m]);
   const shapes = shapesFor(pools, open);
@@ -185,12 +195,13 @@ function agains(x, n) {
  * 何日分かの献立を同時に作る。買う材料の種類が少なくなるように、日をまたいで使い回す。作れないときは null。
  * days: [{ req, keep, avoid }]（1日ずつの必要量・変えずに残す食事・なるべく避けたい品の番号）
  */
-export function makeWeek({ days, excl, maxMinutes = null, snackMax, rng = Math.random }) {
+export function makeWeek({ days, excl, maxMinutes = null, snackMax, eats = PLAN_MEALS, rng = Math.random }) {
   const pick = (a) => a[Math.floor(rng() * a.length)];
   const cache = new Map();
-  const plans = days.map(({ req, keep = {}, avoid = [] }) => {
+  const plans = days.map(({ req, keep: kept = {}, avoid = [] }) => {
+    const keep = { ...skipped(eats), ...kept };
     const key = `${req.energy.target}/${req.protein.target}`;
-    if (!cache.has(key)) cache.set(key, poolsFor(req, excl, maxMinutes, snackMax));
+    if (!cache.has(key)) cache.set(key, poolsFor(req, excl, maxMinutes, snackMax, eats));
     const pools = cache.get(key);
     const open = PLAN_MEALS.filter((m) => !keep[m]);
     return { req, pools, open, shapes: shapesFor(pools, open), fixed: fixedMeals(keep), avoid: new Set(avoid) };

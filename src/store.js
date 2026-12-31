@@ -7,7 +7,9 @@ import { COURSES } from './course.js';
 const DB = 'eiyo-note';
 const LISTS = ['records', 'recipes', 'products'];
 export const MEALS = [['breakfast', '朝'], ['lunch', '昼'], ['dinner', '夕'], ['snack', '間食']];
-export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null, course: 'health' });
+export const defaultSettings = () => ({ overrides: {}, exclude: { foods: [], allergens: [] }, favorites: [], planMax: null, course: 'health', days: 3, eats: MEALS.map(([m]) => m) });
+/** 1日の必要量をそろえるため、朝・昼・夕のうち2つ以上を食べる設定だけを使えるようにする。 */
+export const eatsOk = (eats) => eats.filter((m) => m !== 'snack').length >= 2;
 export const state = { profile: null, settings: defaultSettings(), records: [], recipes: [], products: [], plan: null, week: null, shop: null };
 
 let db;
@@ -130,6 +132,9 @@ export function parseImport(text) {
   settings.exclude.foods = (s.exclude?.foods ?? []).filter((id) => FOOD_BY_ID.has(id));
   settings.exclude.allergens = (s.exclude?.allergens ?? []).filter((a) => ALLERGENS[a]);
   settings.planMax = [10, 15, 20, 30, 45].includes(s.planMax) ? s.planMax : null;
+  if (Number.isInteger(s.days) && s.days >= 1 && s.days <= 7) settings.days = s.days;
+  const eats = MEALS.map(([m]) => m).filter((m) => Array.isArray(s.eats) && s.eats.includes(m));
+  if (eatsOk(eats)) settings.eats = eats;
   settings.course = Object.hasOwn(COURSES, s.course ?? '') ? s.course : 'health';
   settings.favorites = (s.favorites ?? []).filter((x) => isStr(x));
   return { profile, settings, records, recipes, products };
