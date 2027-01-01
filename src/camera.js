@@ -1,12 +1,13 @@
 // カメラの写真の解析。すべて端末の中で行い、写真は送らず、保存もしない。
 // 部品（app/vendor/）は大きいので、初めて使うときだけ取りに行く。
 import { mergeResults, parseLabel, score } from './label-text.js';
+import { IN_APP } from './native.js';
 
 const vendor = (f) => new URL(`../vendor/${f}`, import.meta.url).href;
 export const PARTS = { ort: [2, 11246032], vision: [8, 63267466] }; // tools/build_camera.py の出力 [個数, 合計の大きさ]
 export const DOWNLOAD = { label: 6, photo: 75 }; // 初回の大きさの目安（MB）
 export class CameraError extends Error {}
-const offline = () => new CameraError('読み取りに必要なデータを取得できませんでした。通信できる場所で、もう一度お試しください。');
+const offline = () => new CameraError(IN_APP ? '読み取りに必要なデータを開けませんでした。アプリを開き直して、もう一度お試しください。' : '読み取りに必要なデータを取得できませんでした。通信できる場所で、もう一度お試しください。');
 
 const canvasOf = (w, h) => Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
 

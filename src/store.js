@@ -19,6 +19,10 @@ const done = (tx) => new Promise((ok, ng) => {
 });
 const req = (r) => new Promise((ok, ng) => { r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); });
 
+let changed = () => {};
+/** 保存が終わるたびに呼ぶ処理を決める（iPhoneアプリの控え用）。 */
+export const onChange = (fn) => { changed = fn; };
+
 export async function open() {
   const r = indexedDB.open(DB, 1);
   r.onupgradeneeded = () => {
@@ -49,12 +53,14 @@ export async function put(list, item) {
   if (i >= 0) state[list][i] = item;
   else state[list].push(item);
   if (list === 'records') state.records.sort((a, b) => a.at - b.at);
+  changed();
 }
 export async function remove(list, id) {
   const tx = db.transaction(list, 'readwrite');
   tx.objectStore(list).delete(id);
   await done(tx);
   state[list] = state[list].filter((x) => x.id !== id);
+  changed();
 }
 export async function saveKv(key, value) {
   const tx = db.transaction('kv', 'readwrite');
@@ -63,6 +69,7 @@ export async function saveKv(key, value) {
   const old = state[key];
   state[key] = value;
   try { await done(tx); } catch (e) { if (state[key] === value) state[key] = old; throw e; }
+  changed();
 }
 
 export const exportData = () => ({
@@ -154,4 +161,14 @@ export async function replaceAll(data) {
   kv.put(data.settings, 'settings');
   await done(tx);
   await reload();
+  changed();
+}
+
+/** 控え。書き出しファイルの内容に、献立と買い物のチェックも足したもの。 */
+export const backupText = () => JSON.stringify({ ...exportData(), plan: state.plan, week: state.week, shop: state.shop });
+export const isEmpty = () => !state.profile && LISTS.every((l) => !state[l].length);
+export async function restoreBackup(text) {
+  await replaceAll(parseImport(text));
+  const d = JSON.parse(text);
+  for (const k of ['plan', 'week', 'shop']) if (d[k]) await saveKv(k, d[k]);
 }
