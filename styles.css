@@ -1,27 +1,20 @@
 :root {
-  --bg: #f1f5ef; --paper: #ffffff; --ink: #17281f; --sub: #55665c; --line: #d7e0d6; --track: #e1e9df;
-  --accent: #1f6b4a; --on-accent: #fff; --accent-soft: #dcede2; --hero: #1f6b4a; --on-hero: #fff;
-  --low: #b23f17; --near: #875b00; --ok: #2a6e45; --over: #8c2563;
-  --low-bg: #fbe6dc; --near-bg: #f8ebc8; --ok-bg: #dcefe0; --over-bg: #f6dfec;
+  /* クリーム色の地に、こげ茶の太い線。選んだものは黄色、いちばん押してほしいものは赤 */
+  --bg: #fffaeb; --dot: #f5e8c9; --paper: #fffefa; --ink: #43240f; --sub: #755a45; --line: #ead9ba; --track: #f3e6cb;
+  --accent: #43240f; --on-accent: #fff; --accent-soft: #ffedb5; --hero: #fffefa; --on-hero: #43240f;
+  --red: #d93c20; --pick: #ffcb45;
+  --low: #b23f17; --near: #855700; --ok: #2a6e45; --over: #8c2563;
+  --low-bg: #fbe0d4; --near-bg: #fff0c2; --ok-bg: #dcefe0; --over-bg: #f6dfec;
   --low-fill: #e0683a; --near-fill: #dda32a; --ok-fill: #56a574; --over-fill: #b84a8c;
-  --data: #2f62c9; --band: #d3ecd9; --goal: #17281f; --limit: #a3216c;
+  --data: #2f62c9; --band: #d3ecd9; --goal: #43240f; --limit: #a3216c;
   --k-green: #2b7d57; --k-coral: #ff8f7a; --k-white: #fff;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121a16; --paper: #1c2721; --ink: #e8f0ea; --sub: #a3b3a9; --line: #33413a; --track: #2f3c35;
-    --accent: #8fd6ae; --on-accent: #0d2a1c; --accent-soft: #24453a; --hero: #184434; --on-hero: #f2faf5;
-    --low: #ffab87; --near: #f2c75e; --ok: #8ed3a5; --over: #f0a3cd;
-    --low-bg: #4a2718; --near-bg: #43350f; --ok-bg: #1d3f2b; --over-bg: #4a1f39;
-    --data: #6d9bf5; --band: #24503a; --goal: #f4f8f5; --limit: #e0609f;
-    --k-green: #47a076;
-  }
+  --edge: 2px solid var(--ink); --drop: 0 4px 0 var(--ink);
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif; font-feature-settings: "palt"; }
+body { margin: 0; background: var(--bg) radial-gradient(var(--dot) 1.1px, transparent 1.4px) 0 0 / 10px 10px; color: var(--ink); font: 16px/1.6 "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif; font-feature-settings: "palt"; }
 #view { max-width: 560px; margin: 0 auto; padding: 0 16px calc(96px + env(safe-area-inset-bottom)); outline: none; }
 h1, h2, h3, p, ul, dl, dd, fieldset { margin: 0; padding: 0; border: 0; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
@@ -156,7 +149,9 @@ select { appearance: none; -webkit-appearance: none; padding-right: 30px; text-o
 textarea { padding: 10px 12px; line-height: 1.6; resize: vertical; }
 
 /* 画面の上の帯 */
-.datebar, .topbar { margin: 0 -16px; padding: env(safe-area-inset-top) 12px 0; min-height: calc(56px + env(safe-area-inset-top)); background: var(--hero); color: var(--on-hero); box-shadow: 0 0 0 100vmax var(--hero); clip-path: inset(0 -100vmax); }
+/* iPhoneアプリでは、送った中身が時刻や電池と重ならないよう、いつも後ろに敷く */
+.in-app body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top); background: var(--hero); z-index: 4; }
+.datebar, .topbar { margin: 0 -16px; padding: env(safe-area-inset-top) 12px 0; min-height: calc(56px + env(safe-area-inset-top)); color: var(--on-hero); border-image: linear-gradient(to top, var(--ink) 3px, var(--hero) 3px) fill 0 / 0 / 0 100vmax; }
 .datebar :focus-visible, .topbar :focus-visible, .datebar label:focus-within { outline-color: var(--on-hero); outline-offset: -3px; }
 .topbar a { color: inherit; } .topbar h1, .datebar h1 { font-size: 18px; letter-spacing: .02em; }
 
@@ -164,11 +159,9 @@ textarea { padding: 10px 12px; line-height: 1.6; resize: vertical; }
 .kabu { display: block; width: 84px; height: 85px; flex: none; overflow: visible; }
 .kf-g { fill: var(--k-green); } .kf-c { fill: var(--k-coral); } .kf-w { fill: var(--k-white); }
 .k-line { stroke: var(--k-green); stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; } .k-line:not([class*=kf-]) { fill: none; } .k-line.thin { stroke-width: 2.4; } .kc-line { stroke: var(--k-coral); }
-.buddy { display: flex; align-items: center; gap: 16px; margin: 0 -16px 18px; padding: 10px 16px 14px; background: var(--hero); box-shadow: 0 0 0 100vmax var(--hero); clip-path: inset(0 -100vmax); }
-.buddy .kabu { --k-green: #7fcfa3; }
-.buddy .k-face { --k-green: #2b7d57; }
+.buddy { display: flex; align-items: center; gap: 16px; margin: 0 0 18px; padding: 16px 0 0; }
 .buddy p { position: relative; flex: 1; min-width: 0; padding: 11px 14px; border-radius: 14px; background: var(--paper); color: var(--ink); font-size: 15px; line-height: 1.55; font-weight: 600; }
-.buddy p::before { content: ""; position: absolute; left: -9px; top: calc(50% - 7px); border: solid transparent; border-width: 7px 10px 7px 0; border-right-color: var(--paper); }
+.buddy p::before { content: ""; position: absolute; left: -8px; top: calc(50% - 7px); width: 13px; height: 13px; rotate: 45deg; background: var(--paper); border: solid var(--ink); border-width: 0 0 2px 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .k-leaf { transform-origin: 60px 42px; animation: sway 3.6s ease-in-out infinite; } @keyframes sway { 50% { transform: rotate(4deg); } }
   .k-eyes { transform-origin: 60px 76px; animation: blink 4.8s infinite; } @keyframes blink { 0%, 95%, 100% { transform: none; } 97.5% { transform: scaleY(.1); } }
@@ -253,7 +246,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); margin: 8px 0
 
 /* 献立を主役にした今日の画面 */
 .card { background: var(--paper); border-radius: 18px; padding: 12px 14px 14px; }
-.card .head { margin-bottom: 2px; }
+.card .head { margin-bottom: 2px; padding-bottom: 8px; }
 .tmenu li { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; min-height: 68px; padding: 10px 0; border-top: 1px solid var(--line); }
 .tmenu li > b { color: var(--accent); font-size: 14px; white-space: nowrap; } .tmenu li > div { min-width: 0; } .tmenu .row-name { display: block; line-height: 1.45; } .tmenu .done { padding: 0 2px; white-space: nowrap; }
 .ate-btn { min-width: 72px; min-height: 44px; padding: 0 12px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 700; } .ate-btn.sub { background: none; border: 1.5px solid var(--accent); color: var(--accent); }
@@ -269,3 +262,38 @@ a.primary, a.secondary, a.link { display: grid; place-items: center; text-align:
 a.mini { display: inline-flex; align-items: center; }
 .limit .chips.even { display: grid; gap: 6px; } .limit .chips.d7 { grid-template-columns: repeat(7, 1fr); } .limit .chips.d4 { grid-template-columns: repeat(4, 1fr); } .chips.even button { padding: 0; min-width: 0; }
 .weekday + .block { margin-top: 28px; }
+
+/* 太い線と厚みのある部品。押すと沈む */
+h1, h2, h3, legend, .tagline, .row-name, .primary, .secondary { font-weight: 800; }
+.buddy p, .card, .radarbox, .course, .courses li, .redo, .weekday { border: var(--edge); border-radius: 18px; background: var(--paper); }
+.courses .on { border-color: var(--ink); background: var(--accent-soft); } .courses .on dl div { background: var(--paper); }
+.primary, .secondary, .ate-btn, .chips button, .addbar a, .mini, .plus, .amount button, .planlink { border: var(--edge); border-radius: 14px; box-shadow: var(--drop); transition: translate .08s, box-shadow .08s; }
+.primary, .ate-btn { background: var(--red); color: #fff; } .secondary, .ate-btn.sub, .mini, .addbar a, .chips button, .planlink { background: var(--paper); color: var(--ink); }
+.ate-btn.sub { border: var(--edge); color: var(--ink); } .secondary { color: var(--ink); } .ate-btn { font-weight: 800; }
+:is(.primary, .secondary, .ate-btn, .chips button, .addbar a, .mini, .plus, .amount button, .planlink):active { translate: 0 3px; box-shadow: 0 1px 0 var(--ink); }
+.primary, .secondary { margin-top: 12px; margin-bottom: 4px; }
+.chips button { border-radius: 12px; box-shadow: 0 3px 0 var(--ink); font-weight: 700; } .chips { row-gap: 11px; }
+.chips [aria-pressed=true] { background: var(--pick); color: var(--ink); border-color: var(--ink); font-weight: 800; }
+.mini, .plus, .amount button { box-shadow: 0 3px 0 var(--ink); } .mini { font-weight: 800; font-size: 13px; padding: 0 12px; border-radius: 12px; }
+.plus, .amount button { background: var(--pick); color: var(--ink); } .plancourse .mini, .course .mini { padding: 0 14px; }
+.planlink { min-height: 64px; } .planlink span { color: var(--sub); }
+.link { text-decoration: underline; text-underline-offset: 3px; }
+.seg { border: var(--edge); background: var(--paper); border-radius: 14px; } .seg [aria-pressed=true], .seg label:has(:checked) { background: var(--ink); color: #fff; }
+input:not([type=radio], [type=checkbox], [type=date]), select, textarea, .choices label, .check { border: var(--edge); border-radius: 12px; }
+.choices label:has(:checked) { border-color: var(--ink); background: var(--accent-soft); }
+.note { border: 2px solid var(--near-fill); } .tags li { border: var(--edge); }
+#tabs { border-top: 3px solid var(--ink); } #tabs [aria-current] { font-weight: 800; } #tabs [aria-current] svg { fill: var(--pick); }
+#sheet { border: 3px solid var(--ink); border-bottom: 0; } #sheet::backdrop { background: rgb(67 36 15 / .55); }
+.cal .lv3 { background: var(--ok); color: #fff; } .steps li::before, .welcome li::before { background: var(--pick); color: var(--ink); border: var(--edge); }
+.welcome li b, .atemeal > b, .tmenu li > b { font-weight: 800; }
+
+/* 献立の引き直し */
+.redo { padding: 12px 14px; margin-bottom: 20px; background: var(--accent-soft); } .redo h2 { font-size: 16px; }
+.redo .weekmake { margin: 10px 0 12px; } .redo .weekmake > * { flex: 1; white-space: nowrap; min-width: 0; margin: 0; padding: 0 6px; font-size: 15px; } .redo > .fine { color: var(--ink); }
+.redo .weekmake .secondary, .dayredo, .mini { display: flex; align-items: center; justify-content: center; gap: 5px; }
+.redo-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.conds { border-top: 2px dashed var(--ink); margin: 10px 0 -8px; } .conds summary { min-height: 46px; display: flex; align-items: center; justify-content: space-between; font-weight: 800; font-size: 15px; cursor: pointer; list-style: none; } .conds summary::-webkit-details-marker { display: none; }
+.conds summary::after { content: '＋'; } .conds[open] summary::after { content: '−'; } .conds > div { padding: 4px 0 12px; }
+.weekday, .redo + .weekday { margin: 0 0 12px; border: var(--edge); padding: 0 14px; } .weekday[open] { padding-bottom: 16px; } .dayredo { margin-top: 2px; }
+.planmeal .head { min-height: 48px; padding-bottom: 10px; }
+a.mini { text-decoration: none; } .conds .weekmake > * { font-size: 14px; }

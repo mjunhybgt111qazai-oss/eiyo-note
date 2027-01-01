@@ -1,5 +1,5 @@
 // tools/build-sw.mjs が生成。直接編集しない。
-const CACHE = 'eiyo-note-f028a6f33686';
+const CACHE = 'eiyo-note-b8679b696041';
 const CAMERA = 'eiyo-cam-1fede06cbc6d';
 const FILES = [
   "./",
@@ -8,6 +8,7 @@ const FILES = [
   "data/methods.js",
   "data/photo-labels.js",
   "data/recipes.js",
+  "data/sell.js",
   "icons/icon-180.png",
   "icons/icon-192.png",
   "icons/icon-512.png",
@@ -20,6 +21,7 @@ const FILES = [
   "src/html.js",
   "src/label-text.js",
   "src/mascot.js",
+  "src/native.js",
   "src/nutrients.js",
   "src/nutrition.js",
   "src/photo-worker.js",
